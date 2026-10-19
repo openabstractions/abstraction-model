@@ -45,6 +45,35 @@ type Resolver interface {
 	Resolve(ctx context.Context, ref Ref) (download.Spec, error)
 }
 
+// LocalResolver is a Resolver that answers from this machine's own files, as
+// Ollama reads its local store: a reference it resolves names a file the
+// resolving process opens.
+type LocalResolver interface {
+	Resolver
+	ReadsLocalFiles() bool
+}
+
+// ReadsLocalFiles reports whether resolving a reference of this registry
+// opens this machine's files: its resolver reads a local store, or local
+// stores augment every answer. A service judging a caller that cannot read
+// those files refuses such a lookup (identity ID-O1).
+func (r *Registry) ReadsLocalFiles(registry string) bool {
+	if r == nil {
+		return false
+	}
+	if r.local != nil {
+		return true
+	}
+	for _, res := range r.resolvers {
+		if res.Registry() != registry {
+			continue
+		}
+		local, ok := res.(LocalResolver)
+		return ok && local.ReadsLocalFiles()
+	}
+	return false
+}
+
 // Registry holds the resolvers available.
 type Registry struct {
 	resolvers []Resolver

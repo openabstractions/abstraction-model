@@ -58,7 +58,7 @@ func liveHost(t *testing.T, reg *model.Registry, wrongUser bool) (*Host, *client
 			t.Error("model host failed to stop")
 		}
 	})
-	return h, client.New(endpoint)
+	return h, client.NewWithTransport(listen.FrameClient{Endpoint: endpoint})
 }
 func TestGeneratedModelLookupPreservesTypedReference(t *testing.T) {
 	want := model.Ref{Registry: "fixture", Repo: "opaque", Revision: "r1", Quant: "q", File: "f"}

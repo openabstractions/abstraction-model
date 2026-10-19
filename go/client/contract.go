@@ -69,6 +69,15 @@ const LookupOutcomeForbidden = wire.LookupOutcomeForbidden
 func LookupOutcomeValues() []LookupOutcome                 { return wire.LookupOutcomeValues() }
 func ParseLookupOutcome(word string) (LookupOutcome, bool) { return wire.ParseLookupOutcome(word) }
 
+type RecipeFit = wire.RecipeFit
+type Representation = wire.Representation
+type RepresentationKind = wire.RepresentationKind
+
+const RepresentationKindPlain = wire.RepresentationKindPlain
+const RepresentationKindOAArchive = wire.RepresentationKindOAArchive
+
+func RepresentationKindValues() []RepresentationKind { return wire.RepresentationKindValues() }
+
 type ServiceError = wire.ServiceError
 type ServiceErrorCode = wire.ServiceErrorCode
 
@@ -78,5 +87,6 @@ const ServiceErrorCodeUnknownVersion = wire.ServiceErrorCodeUnknownVersion
 const ServiceErrorCodeUnknownService = wire.ServiceErrorCodeUnknownService
 const ServiceErrorCodeUnknownMethod = wire.ServiceErrorCodeUnknownMethod
 const ServiceErrorCodeWrongMode = wire.ServiceErrorCodeWrongMode
+const ServiceErrorCodeInternal = wire.ServiceErrorCodeInternal
 
 func ServiceErrorCodeValues() []ServiceErrorCode { return wire.ServiceErrorCodeValues() }

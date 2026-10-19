@@ -49,16 +49,16 @@ type ContextPlan struct {
 
 // PlanContext resolves family's context and conversation slots from the
 // compiled-in catalogue for a machine whose memory pool holds capacity
-// bytes. chosen is the person's per-conversation size, zero for Automatic.
+// bytes. chosen is the person's per-conversation size, zero for Automatic
+// (architect ruling BB of 2026-12-03, section 2).
 //
-// Automatic is the trained maximum when it fits with one slot, else the
-// largest size that does. A second slot is kept only while memory still
-// allows the full context in each, so raising the context lowers the slots to
-// one before a size is refused; a chosen size that does not fit with one slot
-// reads as Automatic. With capacity unknown (zero or less) the plan is the
-// use's catalogue context in every slot, the measured default profile, and a
-// chosen size runs in one slot. ok is false for a family the catalogue does
-// not curate.
+// The context per conversation is the model's trained context, or the
+// person's chosen size. Memory never lowers it: a plan that does not fit
+// still names that context, the load is refused, and Sizes are the smaller
+// sizes the person may choose instead. Memory decides only the slots: as
+// many conversations as fit at the full context, at least one. With
+// capacity unknown (zero or less) the plan keeps one slot and Sizes is
+// empty. ok is false for a family the catalogue does not curate.
 func PlanContext(family string, capacity, chosen int64) (ContextPlan, bool) {
 	c, err := parseCatalog(catalogDocument)
 	if err != nil {
@@ -89,38 +89,27 @@ func (c catalog) planContext(family string, capacity, chosen int64) (ContextPlan
 	if !found {
 		return ContextPlan{}, false
 	}
-	plan := ContextPlan{Family: family}
 	candidates := contextSizes(base, entry.TrainedContext)
+	plan := ContextPlan{Family: family, Automatic: candidates[len(candidates)-1], Slots: 1}
+	plan.Context = plan.Automatic
+	if chosen > 0 && slices.Contains(candidates, chosen) {
+		plan.Context, plan.Chosen = chosen, chosen
+	}
 	fits := func(context int64, slots int) bool {
 		need, ok := entry.needFor(context, slots)
 		return ok && need <= capacity
 	}
-	if capacity <= 0 {
-		plan.Automatic, plan.Context, plan.Slots = base, base, entry.slots()
-		if chosen != base && slices.Contains(candidates, chosen) {
-			plan.Context, plan.Slots, plan.Chosen = chosen, 1, chosen
+	if capacity > 0 {
+		for _, size := range candidates {
+			if fits(size, 1) {
+				plan.Sizes = append(plan.Sizes, size)
+			}
 		}
-		plan.NeedBytes, _ = entry.needFor(plan.Context, plan.Slots)
-		return plan, true
-	}
-	for _, size := range candidates {
-		if fits(size, 1) {
-			plan.Sizes = append(plan.Sizes, size)
-		}
-	}
-	plan.Automatic = base
-	if len(plan.Sizes) > 0 {
-		plan.Automatic = plan.Sizes[len(plan.Sizes)-1]
-	}
-	plan.Context = plan.Automatic
-	if chosen > 0 && slices.Contains(plan.Sizes, chosen) {
-		plan.Context, plan.Chosen = chosen, chosen
-	}
-	plan.Slots = 1
-	for n := entry.slots(); n > 1; n-- {
-		if fits(plan.Context, n) {
-			plan.Slots = n
-			break
+		for n := entry.slots(); n > 1; n-- {
+			if fits(plan.Context, n) {
+				plan.Slots = n
+				break
+			}
 		}
 	}
 	plan.NeedBytes, _ = entry.needFor(plan.Context, plan.Slots)

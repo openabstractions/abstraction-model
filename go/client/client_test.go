@@ -52,7 +52,7 @@ func TestClientRejectsForgedMappingOverIPC(t *testing.T) {
 				}
 				done <- e
 			}()
-			if _, e := New(endpoint).Resolve(Ref{Registry: "fixture", Repo: "x"}); e == nil {
+			if _, e := NewWithTransport(listen.FrameClient{Endpoint: endpoint}).Resolve(Ref{Registry: "fixture", Repo: "x"}); e == nil {
 				t.Fatal("accepted inconsistent resolution")
 			}
 			if e := <-done; e != nil {

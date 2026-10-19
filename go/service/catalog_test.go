@@ -188,6 +188,11 @@ func TestFitRefusals(t *testing.T) {
 // runtime host does.
 func catalogHost(t *testing.T, sources CatalogSources, policy func(context.Context, *identity.Peer) error) *client.Client {
 	t.Helper()
+	return client.NewWithTransport(catalogHostTransport(t, sources, policy))
+}
+
+func catalogHostTransport(t *testing.T, sources CatalogSources, policy func(context.Context, *identity.Peer) error) listen.FrameClient {
+	t.Helper()
 	if runtime.GOOS == "darwin" {
 		t.Skip("Program process/path evidence is not implemented on macOS")
 	}
@@ -213,7 +218,7 @@ func catalogHost(t *testing.T, sources CatalogSources, policy func(context.Conte
 			t.Error("model host failed to stop")
 		}
 	})
-	return client.New(endpoint)
+	return listen.FrameClient{Endpoint: endpoint}
 }
 
 func TestCatalogServedBesideResolver(t *testing.T) {

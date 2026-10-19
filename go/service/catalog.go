@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	identity "github.com/openabstractions/abstraction-identity"
@@ -37,7 +38,8 @@ type CatalogSources struct {
 	// Served lists the families runtimes already serve for one router
 	// profile, from abstraction.router/router@1 Offer, paired runtimes
 	// included and hosted (cloud) servers left out.
-	Served func(ctx context.Context, profile string) ([]ServedFamily, error)
+	Served  func(ctx context.Context, profile string) ([]ServedFamily, error)
+	Recipes RecipeSources
 }
 
 // ServedFamily is one family a runtime serves now. Machine is empty for this
@@ -62,7 +64,10 @@ type catalogEntry struct {
 	ConversationSlots int
 	License           string
 	Gated             bool
-	family            string
+	// Representations are the forms of the file the catalogue vouches for
+	// (MODEL-K13); none says the file is plain.
+	Representations []wire.Representation
+	family          string
 }
 
 func (e catalogEntry) need(window int64) (int64, bool) {
@@ -96,8 +101,27 @@ type catalog struct {
 	Version string                     `json:"version"`
 	Context map[string]int64           `json:"context"`
 	Uses    map[string][]string        `json:"uses"`
+	Recipes map[string][]string        `json:"recipes"`
 	Entries map[string]json.RawMessage `json:"entries"`
 	entries map[string]catalogEntry
+}
+
+// CatalogModelDigests returns the downloaded model files pinned by the
+// compiled catalogue, including its declared representations (DL-R61).
+func CatalogModelDigests() []string {
+	c, err := parseCatalog(catalogDocument)
+	if err != nil {
+		return nil
+	}
+	var digests []string
+	for _, entry := range c.entries {
+		digests = append(digests, entry.Digest)
+		for _, representation := range entry.Representations {
+			digests = append(digests, representation.Digest)
+		}
+	}
+	slices.Sort(digests)
+	return slices.Compact(digests)
 }
 
 // FamilyTitleLookup returns an immutable display lookup from the bundled
@@ -135,16 +159,17 @@ func parseCatalog(raw []byte) (catalog, error) {
 	c.entries = map[string]catalogEntry{}
 	for id, body := range c.Entries {
 		var e struct {
-			Title                string     `json:"title"`
-			Source               catalogRef `json:"source"`
-			Digest               string     `json:"digest"`
-			SizeBytes            int64      `json:"size_bytes"`
-			KVBytesPerToken      int64      `json:"kv_bytes_per_token"`
-			StartupResidualBytes int64      `json:"startup_residual_bytes"`
-			TrainedContext       int64      `json:"trained_context"`
-			ConversationSlots    int        `json:"conversation_slots"`
-			License              string     `json:"license"`
-			Gated                bool       `json:"gated"`
+			Title                string            `json:"title"`
+			Source               catalogRef        `json:"source"`
+			Digest               string            `json:"digest"`
+			SizeBytes            int64             `json:"size_bytes"`
+			KVBytesPerToken      int64             `json:"kv_bytes_per_token"`
+			StartupResidualBytes int64             `json:"startup_residual_bytes"`
+			TrainedContext       int64             `json:"trained_context"`
+			ConversationSlots    int               `json:"conversation_slots"`
+			License              string            `json:"license"`
+			Gated                bool              `json:"gated"`
+			Representations      []json.RawMessage `json:"representations"`
 		}
 		if err := json.Unmarshal(body, &e); err != nil {
 			return catalog{}, fmt.Errorf("catalog entry %s: %w", id, err)
@@ -154,10 +179,21 @@ func parseCatalog(raw []byte) (catalog, error) {
 			e.TrainedContext < 0 || e.ConversationSlots < 0 || e.ConversationSlots > maxConversationSlots {
 			return catalog{}, fmt.Errorf("catalog entry %s is incomplete", id)
 		}
+		var reps []wire.Representation
+		for _, raw := range e.Representations {
+			var r wire.Representation
+			if err := wire.FromJSON(raw, &r); err != nil {
+				return catalog{}, fmt.Errorf("catalog entry %s representation: %w", id, err)
+			}
+			reps = append(reps, r)
+		}
+		if err := checkRepresentations(e.Digest, e.SizeBytes, reps); err != nil {
+			return catalog{}, fmt.Errorf("catalog entry %s: %w", id, err)
+		}
 		c.entries[id] = catalogEntry{Title: e.Title, Source: wire.Ref{Registry: e.Source.Registry, Repo: e.Source.Repo, Revision: e.Source.Revision, Quant: e.Source.Quant, File: e.Source.File},
 			Digest: e.Digest, SizeBytes: e.SizeBytes, KVBytesPerToken: e.KVBytesPerToken, StartupResidualBytes: e.StartupResidualBytes,
 			TrainedContext: e.TrainedContext, ConversationSlots: e.ConversationSlots, License: e.License, Gated: e.Gated,
-			family: modelidentity.Family(e.Source.File)}
+			Representations: reps, family: modelidentity.Family(e.Source.File)}
 	}
 	for use, ids := range c.Uses {
 		if _, ok := wire.ParseCatalogUse(use); !ok {
@@ -175,7 +211,61 @@ func parseCatalog(raw []byte) (catalog, error) {
 			}
 		}
 	}
+	for use, names := range c.Recipes {
+		if _, ok := wire.ParseCatalogUse(use); !ok || len(names) == 0 || len(names) > 64 {
+			return catalog{}, fmt.Errorf("catalog recipe use %q has an invalid rank list", use)
+		}
+		named := make(map[string]bool, len(names))
+		for _, name := range names {
+			if name == "" || len(name) > 128 || named[name] {
+				return catalog{}, fmt.Errorf("catalog recipe use %q has an invalid or repeated name", use)
+			}
+			named[name] = true
+		}
+	}
 	return c, nil
+}
+
+// archiveEncodings are the unit encodings an oa-archive representation may
+// name beside stored (provider kit INF-MP1).
+var archiveEncodings = []string{"exp-huffman-v1", "exp-fixed3-v1", "exp-ans-v1"}
+
+// checkRepresentations refuses a catalogue entry's representations out of
+// MODEL-K13: at most four; each of a known kind with a sha256 digest and a
+// size; a plain one the entry's own digest and size; an archive one another
+// digest, an entry name inside the archive and one to eight known
+// encodings.
+func checkRepresentations(object string, size int64, reps []wire.Representation) error {
+	if len(reps) > 4 {
+		return errors.New("more than four representations")
+	}
+	for _, r := range reps {
+		if !digest.Valid(r.Digest) || r.Size <= 0 {
+			return fmt.Errorf("a %s representation needs a sha256 digest and a size", r.Kind)
+		}
+		switch r.Kind {
+		case wire.RepresentationKindPlain:
+			if r.Digest != object || r.Size != size || r.Entry != "" || len(r.Encodings) != 0 {
+				return errors.New("a plain representation is not the entry's own file")
+			}
+		case wire.RepresentationKindOAArchive:
+			if r.Digest == object || r.Entry == "" || len(r.Entry) > 256 || strings.ContainsAny(r.Entry, "\\\x00") ||
+				strings.HasPrefix(r.Entry, "/") || slices.Contains(strings.Split(r.Entry, "/"), "..") {
+				return errors.New("an oa-archive representation needs its own digest and an entry name inside the archive")
+			}
+			if len(r.Encodings) == 0 || len(r.Encodings) > 8 {
+				return errors.New("an oa-archive representation names one to eight encodings")
+			}
+			for _, enc := range r.Encodings {
+				if !slices.Contains(archiveEncodings, enc) {
+					return fmt.Errorf("an oa-archive representation names the encoding %q", enc)
+				}
+			}
+		default:
+			return fmt.Errorf("a representation of kind %q", r.Kind)
+		}
+	}
+	return nil
 }
 
 // useProfile is the router profile that serves a use: code and chat are both
@@ -228,7 +318,8 @@ func FitCatalog(ctx context.Context, use wire.CatalogUse, sources CatalogSources
 		}
 		need, _ := e.needFor(window, e.slots()) // parseCatalog checked every entry at this use's context.
 		row := wire.FitEntry{Title: e.Title, Family: e.family, Fit: wire.FitNo, Availability: wire.AvailabilityDownload,
-			DownloadBytes: e.SizeBytes, NeedBytes: need, Context: window, License: e.License, Source: e.Source, Digest: e.Digest}
+			DownloadBytes: e.SizeBytes, NeedBytes: need, Context: window, License: e.License, Source: e.Source, Digest: e.Digest,
+			Representations: slices.Clone(e.Representations)}
 		if need <= pool {
 			row.Fit = wire.FitFits
 		}
@@ -244,7 +335,31 @@ func FitCatalog(ctx context.Context, use wire.CatalogUse, sources CatalogSources
 			break
 		}
 	}
+	out.Pick, out.Smallest = localPick(out.Entries)
 	return out
+}
+
+// localPick is the one pick rule for a fitted answer on this machine
+// (first-run DECISION section 4; rulings 2026-11-24 generated-only-3, 9):
+// pick is the index of the first entry in rank order that this machine serves
+// or that fits here, and smallest the index of the entry this machine could
+// run with the least need. An entry a paired runtime serves is neither: a
+// remote candidate enters a selection only by the person's choice. Each is
+// absent when there is none.
+func localPick(entries []wire.FitEntry) (pick, smallest *int64) {
+	for i, e := range entries {
+		if e.Machine != "" {
+			continue
+		}
+		at := int64(i)
+		if smallest == nil || e.NeedBytes < entries[*smallest].NeedBytes {
+			smallest = &at
+		}
+		if pick == nil && (e.Availability == wire.AvailabilityServed || e.Fit == wire.FitFits) {
+			pick = &at
+		}
+	}
+	return pick, smallest
 }
 
 // servedOn names where family is served: this computer ("") before any
@@ -296,31 +411,44 @@ type catalogReceiver struct {
 	ctx  context.Context
 }
 
-func (r *catalogReceiver) Fit(use wire.CatalogUse) (wire.FitResult, error) {
-	refused := func(outcome wire.FitOutcome) (wire.FitResult, error) {
-		return wire.FitResult{Outcome: outcome, Entries: []wire.FitEntry{}}, nil
-	}
+func (r *catalogReceiver) authorizedCatalog() (*catalogBinding, wire.FitOutcome) {
 	resolver := receiver{host: r.host, call: r.call, ctx: r.ctx}
 	if !resolver.authorized() || r.call.Recheck() != nil {
-		return refused(wire.FitOutcomeForbidden)
+		return nil, wire.FitOutcomeForbidden
 	}
 	r.host.lifecycle.Lock()
 	binding := r.host.catalog
 	r.host.lifecycle.Unlock()
 	if binding == nil {
-		return refused(wire.FitOutcomeUnavailable)
+		return nil, wire.FitOutcomeUnavailable
 	}
 	peer, err := r.call.Peer()
 	if err != nil {
-		return refused(wire.FitOutcomeForbidden)
+		return nil, wire.FitOutcomeForbidden
 	}
 	if err := binding.policy(r.ctx, peer); err != nil {
 		if r.ctx.Err() != nil || errors.Is(err, ErrPolicyUnavailable) {
-			return refused(wire.FitOutcomeUnavailable)
+			return nil, wire.FitOutcomeUnavailable
 		}
-		return refused(wire.FitOutcomeForbidden)
+		return nil, wire.FitOutcomeForbidden
+	}
+	return binding, wire.FitOutcomeFitted
+}
+
+func (r *catalogReceiver) Fit(use wire.CatalogUse) (wire.FitResult, error) {
+	binding, outcome := r.authorizedCatalog()
+	if binding == nil {
+		return wire.FitResult{Outcome: outcome, Entries: []wire.FitEntry{}}, nil
 	}
 	return FitCatalog(r.ctx, use, binding.sources), nil
+}
+
+func (r *catalogReceiver) FitRecipes(use wire.CatalogUse, width, height, frames int64) (wire.RecipeFitResult, error) {
+	binding, outcome := r.authorizedCatalog()
+	if binding == nil {
+		return recipeFitRefusal(outcome), nil
+	}
+	return fitRecipes(r.ctx, use, RecipeShape{Width: width, Height: height, Frames: frames}, binding.sources), nil
 }
 
 // exchange answers one frame: catalog@1 when it is enabled, else resolver@1

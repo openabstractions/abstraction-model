@@ -35,6 +35,24 @@ fn pad(out: &mut ::std::vec::Vec<u8>, depth: i32) {
     }
 }
 
+fn strs(out: &mut ::std::vec::Vec<u8>, v: &[::std::string::String], depth: i32) {
+    if v.is_empty() {
+        out.extend_from_slice(b"[]");
+        return;
+    }
+    out.extend_from_slice(b"[\n");
+    for (i, s) in v.iter().enumerate() {
+        pad(out, depth + 1);
+        esc(out, s);
+        if i + 1 < v.len() {
+            out.push(b',');
+        }
+        out.push(b'\n');
+    }
+    pad(out, depth);
+    out.push(b']');
+}
+
 fn ws(c: u8) -> bool {
     c == b' ' || c == b'\t' || c == b'\n' || c == b'\r'
 }
@@ -349,6 +367,15 @@ impl ::std::cmp::PartialEq<&str> for FitOutcome {
     }
 }
 
+/// Names of the open vocabulary RepresentationKind. A reader keeps a name it has never heard
+/// of, so fields carry `String` and a match needs an arm for the rest.
+pub mod representation_kind {
+    pub const PLAIN: &str = "plain";
+    pub const OA_ARCHIVE: &str = "oa-archive";
+    /// Every name this definition declares, in declaration order.
+    pub const ALL: [&str; 2] = [PLAIN, OA_ARCHIVE];
+}
+
 /// Names of the open vocabulary ServiceErrorCode. A reader keeps a name it has never heard
 /// of, so fields carry `String` and a match needs an arm for the rest.
 pub mod service_error_code {
@@ -358,8 +385,9 @@ pub mod service_error_code {
     pub const UNKNOWN_SERVICE: &str = "unknown_service";
     pub const UNKNOWN_METHOD: &str = "unknown_method";
     pub const WRONG_MODE: &str = "wrong_mode";
+    pub const INTERNAL: &str = "internal";
     /// Every name this definition declares, in declaration order.
-    pub const ALL: [&str; 6] = [HANDLER_ERROR, INVALID_RESULT, UNKNOWN_VERSION, UNKNOWN_SERVICE, UNKNOWN_METHOD, WRONG_MODE];
+    pub const ALL: [&str; 7] = [HANDLER_ERROR, INVALID_RESULT, UNKNOWN_VERSION, UNKNOWN_SERVICE, UNKNOWN_METHOD, WRONG_MODE, INTERNAL];
 }
 
 pub const RESOLVER_OPERATIONS: [&str; 2] = ["Registry", "Resolve"];
@@ -409,6 +437,21 @@ pub struct ManifestResult {
     pub resolved_revision: ::std::string::String,
 }
 
+/// One representation of a catalogue entry's file. digest (sha256:<hex>) and
+/// size are the representation's own bytes; a plain representation's digest is
+/// the entry's digest. For oa-archive, entry is the zip entry name inside the
+/// archive that holds the file, never a path, and encodings the unit encodings
+/// it uses beside stored. The entry's digest stays the decoded file's: fit,
+/// router aliases and rights see one model file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Representation {
+    pub kind: ::std::string::String,
+    pub digest: ::std::string::String,
+    pub size: i64,
+    pub entry: ::std::string::String,
+    pub encodings: ::std::vec::Vec<::std::string::String>,
+}
+
 /// One ranked catalogue entry for the asked use. title is the catalogue's
 /// display name. family is the model family a runtime's router names.
 /// need_bytes is size plus the KV cache at context plus the recorded startup
@@ -420,7 +463,9 @@ pub struct ManifestResult {
 /// for this computer and names the paired runtime that serves the entry
 /// otherwise; it is empty for download. download_bytes is 0 when served.
 /// license is an SPDX license expression. source and digest (sha256:<hex>) name
-/// the one file to fetch (MODEL-K4); a source is never a path.
+/// the one file to fetch (MODEL-K4); a source is never a path. representations,
+/// when present, lists the forms the catalogue vouches for of that one file
+/// (MODEL-K13); absent, the file is plain.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FitEntry {
     pub title: ::std::string::String,
@@ -434,23 +479,65 @@ pub struct FitEntry {
     pub license: ::std::string::String,
     pub source: Ref,
     pub digest: ::std::string::String,
+    pub representations: ::std::vec::Vec<Representation>,
 }
 
 /// fitted carries the catalogue version and every entry of the use in rank
-/// order, strongest first; the first entry that fits or is served is the pick.
-/// pool_bytes is what a new card:0 lease could take now without a yield: the
-/// lease book's free amount (RES-L2), net of measured use and the unoccupied
-/// part of every live lease. A card carved from memory, or one the instrument
-/// cannot read, takes the machine's memory pool. Every other outcome carries an
-/// empty version, a zero pool and no entries. invalid is a use the catalogue
-/// does not list; unavailable is a pool or offer read that could not answer;
-/// forbidden is a receiving boundary or policy refusal.
+/// order, strongest first. pick is the index of the first entry in rank order
+/// that this machine serves or that fits here, and smallest the index of the
+/// entry this machine could run with the least need; an entry a paired runtime
+/// serves is neither. Each is absent when there is none. pool_bytes is what a
+/// new card:0 lease could take now without a yield: the lease book's free
+/// amount (RES-L2), net of measured use and the unoccupied part of every live
+/// lease. A card carved from memory, or one the instrument cannot read, takes
+/// the machine's memory pool. Every other outcome carries an empty version, a
+/// zero pool and no entries. invalid is a use the catalogue does not list;
+/// unavailable is a pool or offer read that could not answer; forbidden is a
+/// receiving boundary or policy refusal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FitResult {
     pub outcome: FitOutcome,
     pub catalog_version: ::std::string::String,
     pub pool_bytes: i64,
     pub entries: ::std::vec::Vec<FitEntry>,
+    pub pick: ::std::option::Option<i64>,
+    pub smallest: ::std::option::Option<i64>,
+}
+
+/// One ranked whole-task recipe for the asked use: a model set and engine that
+/// run the task together. recipe is the name a runtime's router offers for it,
+/// and title its display name. fit and availability follow MODEL-K2 with
+/// need_bytes the recipe's measured peak. complete is true when the storage
+/// inventory records every member file of the recipe in some store of this
+/// computer or its download archive; it names no file, store or path.
+/// download_bytes is 0 when complete and the members' total size otherwise.
+/// estimate_seconds is present only when the asked width, height and frames
+/// equal a preset the recipe's owner measured on its reviewed engine, and is
+/// that measured time; any other shape omits it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecipeFit {
+    pub recipe: ::std::string::String,
+    pub title: ::std::string::String,
+    pub fit: ::std::string::String,
+    pub availability: Availability,
+    pub need_bytes: i64,
+    pub download_bytes: i64,
+    pub complete: bool,
+    pub estimate_seconds: ::std::option::Option<i64>,
+}
+
+/// fitted carries the catalogue version and every recipe the catalogue lists
+/// for the use, in catalogue rank order. pick is the index of the first recipe
+/// that is complete and fits, else the first that is complete and slow, else
+/// the first that fits; absent when there is none. Other outcomes carry an
+/// empty version, a zero pool and no recipes, as FitResult does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecipeFitResult {
+    pub outcome: FitOutcome,
+    pub catalog_version: ::std::string::String,
+    pub pool_bytes: i64,
+    pub recipes: ::std::vec::Vec<RecipeFit>,
+    pub pick: ::std::option::Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -468,12 +555,21 @@ struct OAModelCatalogFitArguments {
     model_use: CatalogUse,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OAModelCatalogFitRecipesArguments {
+    model_use: CatalogUse,
+    width: i64,
+    height: i64,
+    frames: i64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct OAServiceFrame {
     version: i32,
     service: ::std::string::String,
     method: ::std::string::String,
     arguments: Raw,
+    timeout_ms: ::std::option::Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -504,6 +600,11 @@ struct OAModelManifestResolveResult {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct OAModelCatalogFitResult {
     value: FitResult,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OAModelCatalogFitRecipesResult {
+    value: RecipeFitResult,
 }
 
 fn enc_ref(out: &mut ::std::vec::Vec<u8>, v: &Ref, depth: i32) {
@@ -596,6 +697,61 @@ fn enc_manifest_result(out: &mut ::std::vec::Vec<u8>, v: &ManifestResult, depth:
     out.push(b'}');
 }
 
+fn enc_representation(out: &mut ::std::vec::Vec<u8>, v: &Representation, depth: i32) {
+    let n = v.digest.len();
+    if !(1..=135).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if !v.digest.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b':' || c == b'_' || c == b'.' || c == b'-') { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.entry.len();
+    if n > 256 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.entry.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.encodings.len();
+    if n > 8 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    for oa_element in v.encodings.iter() {
+    let n = oa_element.len();
+    if !(1..=32).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    }
+    for oa_element in v.encodings.iter() {
+    if !oa_element.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b':' || c == b'_' || c == b'.' || c == b'-') { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "kind");
+    out.extend_from_slice(b": ");
+    esc(out, &v.kind);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "digest");
+    out.extend_from_slice(b": ");
+    esc(out, &v.digest);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "size");
+    out.extend_from_slice(b": ");
+    num(out, v.size);
+    if !v.entry.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "entry");
+        out.extend_from_slice(b": ");
+        esc(out, &v.entry);
+    }
+    if !v.encodings.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "encodings");
+        out.extend_from_slice(b": ");
+        strs(out, &v.encodings, depth + 1);
+    }
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
 fn enc_fit_entry(out: &mut ::std::vec::Vec<u8>, v: &FitEntry, depth: i32) {
     let n = v.title.len();
     if !(1..=64).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
@@ -607,6 +763,8 @@ fn enc_fit_entry(out: &mut ::std::vec::Vec<u8>, v: &FitEntry, depth: i32) {
     if n > 128 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
     let n = v.digest.len();
     if n > 71 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.representations.len();
+    if n > 4 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
     out.push(b'{');
     out.push(b'\n');
     pad(out, depth + 1);
@@ -673,6 +831,14 @@ fn enc_fit_entry(out: &mut ::std::vec::Vec<u8>, v: &FitEntry, depth: i32) {
     esc(out, "digest");
     out.extend_from_slice(b": ");
     esc(out, &v.digest);
+    if !v.representations.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "representations");
+        out.extend_from_slice(b": ");
+        enc_list(out, &v.representations, depth + 1, enc_representation);
+    }
     out.push(b'\n');
     pad(out, depth);
     out.push(b'}');
@@ -707,6 +873,130 @@ fn enc_fit_result(out: &mut ::std::vec::Vec<u8>, v: &FitResult, depth: i32) {
     esc(out, "entries");
     out.extend_from_slice(b": ");
     enc_list(out, &v.entries, depth + 1, enc_fit_entry);
+    if let Some(value) = &v.pick {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "pick");
+        out.extend_from_slice(b": ");
+        num(out, *value);
+    }
+    if let Some(value) = &v.smallest {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "smallest");
+        out.extend_from_slice(b": ");
+        num(out, *value);
+    }
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_recipe_fit(out: &mut ::std::vec::Vec<u8>, v: &RecipeFit, depth: i32) {
+    let n = v.recipe.len();
+    if !(1..=128).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.recipe.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.title.len();
+    if !(1..=64).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if !(0..=9223372036854775807).contains(&v.need_bytes) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if !(0..=9223372036854775807).contains(&v.download_bytes) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if let Some(oa_value) = v.estimate_seconds {
+    if !(1..=9223372036854775807).contains(&oa_value) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "recipe");
+    out.extend_from_slice(b": ");
+    esc(out, &v.recipe);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "title");
+    out.extend_from_slice(b": ");
+    esc(out, &v.title);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "fit");
+    out.extend_from_slice(b": ");
+    esc(out, &v.fit);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "availability");
+    out.extend_from_slice(b": ");
+    esc(out, v.availability.as_str());
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "need_bytes");
+    out.extend_from_slice(b": ");
+    num(out, v.need_bytes);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "download_bytes");
+    out.extend_from_slice(b": ");
+    num(out, v.download_bytes);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "complete");
+    out.extend_from_slice(b": ");
+    out.extend_from_slice(if v.complete { b"true" } else { b"false" });
+    if let Some(value) = &v.estimate_seconds {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "estimate_seconds");
+        out.extend_from_slice(b": ");
+        num(out, *value);
+    }
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_recipe_fit_result(out: &mut ::std::vec::Vec<u8>, v: &RecipeFitResult, depth: i32) {
+    let n = v.catalog_version.len();
+    if n > 32 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.recipes.len();
+    if n > 64 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "outcome");
+    out.extend_from_slice(b": ");
+    esc(out, v.outcome.as_str());
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "catalog_version");
+    out.extend_from_slice(b": ");
+    esc(out, &v.catalog_version);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "pool_bytes");
+    out.extend_from_slice(b": ");
+    num(out, v.pool_bytes);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "recipes");
+    out.extend_from_slice(b": ");
+    enc_list(out, &v.recipes, depth + 1, enc_recipe_fit);
+    if let Some(value) = &v.pick {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "pick");
+        out.extend_from_slice(b": ");
+        num(out, *value);
+    }
     out.push(b'\n');
     pad(out, depth);
     out.push(b'}');
@@ -748,6 +1038,39 @@ fn enc_oa_model_catalog_fit_arguments(out: &mut ::std::vec::Vec<u8>, v: &OAModel
     out.push(b'}');
 }
 
+fn enc_oa_model_catalog_fit_recipes_arguments(out: &mut ::std::vec::Vec<u8>, v: &OAModelCatalogFitRecipesArguments, depth: i32) {
+    if !(0..=16384).contains(&v.width) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if !(0..=16384).contains(&v.height) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if !(0..=1000000).contains(&v.frames) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "use");
+    out.extend_from_slice(b": ");
+    esc(out, v.model_use.as_str());
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "width");
+    out.extend_from_slice(b": ");
+    num(out, v.width);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "height");
+    out.extend_from_slice(b": ");
+    num(out, v.height);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "frames");
+    out.extend_from_slice(b": ");
+    num(out, v.frames);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
 fn enc_oa_service_frame(out: &mut ::std::vec::Vec<u8>, v: &OAServiceFrame, depth: i32) {
     out.push(b'{');
     out.push(b'\n');
@@ -773,6 +1096,14 @@ fn enc_oa_service_frame(out: &mut ::std::vec::Vec<u8>, v: &OAServiceFrame, depth
     esc(out, "arguments");
     out.extend_from_slice(b": ");
     out.extend_from_slice(&v.arguments);
+    if let Some(value) = &v.timeout_ms {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "timeout_ms");
+        out.extend_from_slice(b": ");
+        num(out, *value);
+    }
     out.push(b'\n');
     pad(out, depth);
     out.push(b'}');
@@ -1006,6 +1337,33 @@ impl<'a> Reader<'a> {
         }
         self.pos += word.len();
         Ok(())
+    }
+
+    fn str_list(&mut self) -> ::std::result::Result<::std::vec::Vec<::std::string::String>, Refusal> {
+        if self.at() != b'[' {
+            return self.refuse("wrong_type");
+        }
+        self.enter()?;
+        self.pos += 1;
+        let mut out = ::std::vec::Vec::new();
+        self.skip_ws();
+        if self.at() != b']' {
+            loop {
+                self.skip_ws();
+                out.push(self.string()?);
+                self.skip_ws();
+                if self.at() != b',' {
+                    break;
+                }
+                self.pos += 1;
+            }
+        }
+        if self.at() != b']' {
+            return self.refuse("malformed");
+        }
+        self.pos += 1;
+        self.depth -= 1;
+        Ok(out)
     }
 
     fn raw_value(&mut self) -> ::std::result::Result<Raw, Refusal> {
@@ -1390,6 +1748,113 @@ fn decode_manifest_result(r: &mut Reader) -> ::std::result::Result<ManifestResul
     })
 }
 
+fn decode_representation(r: &mut Reader) -> ::std::result::Result<Representation, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_kind: ::std::string::String = ::std::default::Default::default();
+    let mut field_digest: ::std::string::String = ::std::default::Default::default();
+    let mut field_size: i64 = ::std::default::Default::default();
+    let mut field_entry: ::std::string::String = ::std::default::Default::default();
+    let mut field_encodings: ::std::vec::Vec<::std::string::String> = ::std::default::Default::default();
+    let mut unknown_keys: ::std::collections::BTreeMap<::std::string::String, bool> = ::std::collections::BTreeMap::new();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "kind" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_kind = r.string()?;
+                }
+                "digest" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_digest = r.string()?;
+                }
+                "size" => {
+                    if seen & 4 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 4;
+                    field_size = r.integer(i64::MIN, i64::MAX)?;
+                }
+                "entry" => {
+                    if seen & 8 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 8;
+                    field_entry = r.string()?;
+                }
+                "encodings" => {
+                    if seen & 16 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 16;
+                    field_encodings = r.str_list()?;
+                }
+                _ => {
+                    if unknown_keys.insert(key, true).is_some() { return r.refuse("duplicate_key"); }
+                    r.skip_value()?;
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 7 != 7 {
+        return r.refuse("missing_field");
+    }
+    let n = field_digest.len();
+    if !(1..=135).contains(&n) { return r.refuse("bad_value"); }
+    if !field_digest.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b':' || c == b'_' || c == b'.' || c == b'-') { return r.refuse("bad_value"); }
+    let n = field_entry.len();
+    if n > 256 { return r.refuse("bad_value"); }
+    if field_entry.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = field_encodings.len();
+    if n > 8 { return r.refuse("bad_value"); }
+    for oa_element in field_encodings.iter() {
+    let n = oa_element.len();
+    if !(1..=32).contains(&n) { return r.refuse("bad_value"); }
+    }
+    for oa_element in field_encodings.iter() {
+    if !oa_element.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b':' || c == b'_' || c == b'.' || c == b'-') { return r.refuse("bad_value"); }
+    }
+    Ok(Representation {
+        kind: field_kind,
+        digest: field_digest,
+        size: field_size,
+        entry: field_entry,
+        encodings: field_encodings,
+    })
+}
+
 fn decode_fit_entry(r: &mut Reader) -> ::std::result::Result<FitEntry, Refusal> {
     if r.at() != b'{' {
         return r.refuse("wrong_type");
@@ -1407,6 +1872,7 @@ fn decode_fit_entry(r: &mut Reader) -> ::std::result::Result<FitEntry, Refusal> 
     let mut field_license: ::std::string::String = ::std::default::Default::default();
     let mut field_source: Ref = ::std::default::Default::default();
     let mut field_digest: ::std::string::String = ::std::default::Default::default();
+    let mut field_representations: ::std::vec::Vec<Representation> = ::std::default::Default::default();
     let mut unknown_keys: ::std::collections::BTreeMap<::std::string::String, bool> = ::std::collections::BTreeMap::new();
     let mut seen: u32 = 0;
     r.skip_ws();
@@ -1501,6 +1967,13 @@ fn decode_fit_entry(r: &mut Reader) -> ::std::result::Result<FitEntry, Refusal> 
                     seen |= 1024;
                     field_digest = r.string()?;
                 }
+                "representations" => {
+                    if seen & 2048 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2048;
+                    field_representations = decode_list(r, decode_representation)?;
+                }
                 _ => {
                     if unknown_keys.insert(key, true).is_some() { return r.refuse("duplicate_key"); }
                     r.skip_value()?;
@@ -1531,6 +2004,8 @@ fn decode_fit_entry(r: &mut Reader) -> ::std::result::Result<FitEntry, Refusal> 
     if n > 128 { return r.refuse("bad_value"); }
     let n = field_digest.len();
     if n > 71 { return r.refuse("bad_value"); }
+    let n = field_representations.len();
+    if n > 4 { return r.refuse("bad_value"); }
     let Some(field_availability) = field_availability.as_deref().and_then(Availability::from_wire) else {
         return r.refuse("bad_enum");
     };
@@ -1546,6 +2021,7 @@ fn decode_fit_entry(r: &mut Reader) -> ::std::result::Result<FitEntry, Refusal> 
         license: field_license,
         source: field_source,
         digest: field_digest,
+        representations: field_representations,
     })
 }
 
@@ -1559,6 +2035,8 @@ fn decode_fit_result(r: &mut Reader) -> ::std::result::Result<FitResult, Refusal
     let mut field_catalog_version: ::std::string::String = ::std::default::Default::default();
     let mut field_pool_bytes: i64 = ::std::default::Default::default();
     let mut field_entries: ::std::vec::Vec<FitEntry> = ::std::default::Default::default();
+    let mut field_pick: ::std::option::Option<i64> = None;
+    let mut field_smallest: ::std::option::Option<i64> = None;
     let mut unknown_keys: ::std::collections::BTreeMap<::std::string::String, bool> = ::std::collections::BTreeMap::new();
     let mut seen: u32 = 0;
     r.skip_ws();
@@ -1604,6 +2082,20 @@ fn decode_fit_result(r: &mut Reader) -> ::std::result::Result<FitResult, Refusal
                     seen |= 8;
                     field_entries = decode_list(r, decode_fit_entry)?;
                 }
+                "pick" => {
+                    if seen & 16 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 16;
+                    field_pick = Some(r.integer(i64::MIN, i64::MAX)?);
+                }
+                "smallest" => {
+                    if seen & 32 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 32;
+                    field_smallest = Some(r.integer(i64::MIN, i64::MAX)?);
+                }
                 _ => {
                     if unknown_keys.insert(key, true).is_some() { return r.refuse("duplicate_key"); }
                     r.skip_value()?;
@@ -1636,6 +2128,239 @@ fn decode_fit_result(r: &mut Reader) -> ::std::result::Result<FitResult, Refusal
         catalog_version: field_catalog_version,
         pool_bytes: field_pool_bytes,
         entries: field_entries,
+        pick: field_pick,
+        smallest: field_smallest,
+    })
+}
+
+fn decode_recipe_fit(r: &mut Reader) -> ::std::result::Result<RecipeFit, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_recipe: ::std::string::String = ::std::default::Default::default();
+    let mut field_title: ::std::string::String = ::std::default::Default::default();
+    let mut field_fit: ::std::string::String = ::std::default::Default::default();
+    let mut field_availability: ::std::option::Option<::std::string::String> = None;
+    let mut field_need_bytes: i64 = ::std::default::Default::default();
+    let mut field_download_bytes: i64 = ::std::default::Default::default();
+    let mut field_complete: bool = ::std::default::Default::default();
+    let mut field_estimate_seconds: ::std::option::Option<i64> = None;
+    let mut unknown_keys: ::std::collections::BTreeMap<::std::string::String, bool> = ::std::collections::BTreeMap::new();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "recipe" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_recipe = r.string()?;
+                }
+                "title" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_title = r.string()?;
+                }
+                "fit" => {
+                    if seen & 4 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 4;
+                    field_fit = r.string()?;
+                }
+                "availability" => {
+                    if seen & 8 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 8;
+                    field_availability = Some(r.string()?);
+                }
+                "need_bytes" => {
+                    if seen & 16 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 16;
+                    field_need_bytes = r.integer(i64::MIN, i64::MAX)?;
+                }
+                "download_bytes" => {
+                    if seen & 32 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 32;
+                    field_download_bytes = r.integer(i64::MIN, i64::MAX)?;
+                }
+                "complete" => {
+                    if seen & 64 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 64;
+                    field_complete = r.boolean()?;
+                }
+                "estimate_seconds" => {
+                    if seen & 128 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 128;
+                    field_estimate_seconds = Some(r.integer(i64::MIN, i64::MAX)?);
+                }
+                _ => {
+                    if unknown_keys.insert(key, true).is_some() { return r.refuse("duplicate_key"); }
+                    r.skip_value()?;
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 127 != 127 {
+        return r.refuse("missing_field");
+    }
+    let n = field_recipe.len();
+    if !(1..=128).contains(&n) { return r.refuse("bad_value"); }
+    if field_recipe.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = field_title.len();
+    if !(1..=64).contains(&n) { return r.refuse("bad_value"); }
+    if !(0..=9223372036854775807).contains(&field_need_bytes) { return r.refuse("bad_value"); }
+    if !(0..=9223372036854775807).contains(&field_download_bytes) { return r.refuse("bad_value"); }
+    if let Some(oa_value) = field_estimate_seconds {
+    if !(1..=9223372036854775807).contains(&oa_value) { return r.refuse("bad_value"); }
+    }
+    let Some(field_availability) = field_availability.as_deref().and_then(Availability::from_wire) else {
+        return r.refuse("bad_enum");
+    };
+    Ok(RecipeFit {
+        recipe: field_recipe,
+        title: field_title,
+        fit: field_fit,
+        availability: field_availability,
+        need_bytes: field_need_bytes,
+        download_bytes: field_download_bytes,
+        complete: field_complete,
+        estimate_seconds: field_estimate_seconds,
+    })
+}
+
+fn decode_recipe_fit_result(r: &mut Reader) -> ::std::result::Result<RecipeFitResult, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_outcome: ::std::option::Option<::std::string::String> = None;
+    let mut field_catalog_version: ::std::string::String = ::std::default::Default::default();
+    let mut field_pool_bytes: i64 = ::std::default::Default::default();
+    let mut field_recipes: ::std::vec::Vec<RecipeFit> = ::std::default::Default::default();
+    let mut field_pick: ::std::option::Option<i64> = None;
+    let mut unknown_keys: ::std::collections::BTreeMap<::std::string::String, bool> = ::std::collections::BTreeMap::new();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "outcome" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_outcome = Some(r.string()?);
+                }
+                "catalog_version" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_catalog_version = r.string()?;
+                }
+                "pool_bytes" => {
+                    if seen & 4 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 4;
+                    field_pool_bytes = r.integer(i64::MIN, i64::MAX)?;
+                }
+                "recipes" => {
+                    if seen & 8 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 8;
+                    field_recipes = decode_list(r, decode_recipe_fit)?;
+                }
+                "pick" => {
+                    if seen & 16 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 16;
+                    field_pick = Some(r.integer(i64::MIN, i64::MAX)?);
+                }
+                _ => {
+                    if unknown_keys.insert(key, true).is_some() { return r.refuse("duplicate_key"); }
+                    r.skip_value()?;
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 15 != 15 {
+        return r.refuse("missing_field");
+    }
+    let n = field_catalog_version.len();
+    if n > 32 { return r.refuse("bad_value"); }
+    let n = field_recipes.len();
+    if n > 64 { return r.refuse("bad_value"); }
+    let Some(field_outcome) = field_outcome.as_deref().and_then(FitOutcome::from_wire) else {
+        return r.refuse("bad_enum");
+    };
+    Ok(RecipeFitResult {
+        outcome: field_outcome,
+        catalog_version: field_catalog_version,
+        pool_bytes: field_pool_bytes,
+        recipes: field_recipes,
+        pick: field_pick,
     })
 }
 
@@ -1804,6 +2529,93 @@ fn decode_oa_model_catalog_fit_arguments(r: &mut Reader) -> ::std::result::Resul
     })
 }
 
+fn decode_oa_model_catalog_fit_recipes_arguments(r: &mut Reader) -> ::std::result::Result<OAModelCatalogFitRecipesArguments, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_model_use: ::std::option::Option<::std::string::String> = None;
+    let mut field_width: i64 = ::std::default::Default::default();
+    let mut field_height: i64 = ::std::default::Default::default();
+    let mut field_frames: i64 = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "use" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_model_use = Some(r.string()?);
+                }
+                "width" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_width = r.integer(i64::MIN, i64::MAX)?;
+                }
+                "height" => {
+                    if seen & 4 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 4;
+                    field_height = r.integer(i64::MIN, i64::MAX)?;
+                }
+                "frames" => {
+                    if seen & 8 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 8;
+                    field_frames = r.integer(i64::MIN, i64::MAX)?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 15 != 15 {
+        return r.refuse("missing_field");
+    }
+    if !(0..=16384).contains(&field_width) { return r.refuse("bad_value"); }
+    if !(0..=16384).contains(&field_height) { return r.refuse("bad_value"); }
+    if !(0..=1000000).contains(&field_frames) { return r.refuse("bad_value"); }
+    let Some(field_model_use) = field_model_use.as_deref().and_then(CatalogUse::from_wire) else {
+        return r.refuse("bad_enum");
+    };
+    Ok(OAModelCatalogFitRecipesArguments {
+        model_use: field_model_use,
+        width: field_width,
+        height: field_height,
+        frames: field_frames,
+    })
+}
+
 fn decode_oa_service_frame(r: &mut Reader) -> ::std::result::Result<OAServiceFrame, Refusal> {
     if r.at() != b'{' {
         return r.refuse("wrong_type");
@@ -1814,6 +2626,7 @@ fn decode_oa_service_frame(r: &mut Reader) -> ::std::result::Result<OAServiceFra
     let mut field_service: ::std::string::String = ::std::default::Default::default();
     let mut field_method: ::std::string::String = ::std::default::Default::default();
     let mut field_arguments: Raw = ::std::default::Default::default();
+    let mut field_timeout_ms: ::std::option::Option<i64> = None;
     let mut seen: u32 = 0;
     r.skip_ws();
     if r.at() != b'}' {
@@ -1858,6 +2671,13 @@ fn decode_oa_service_frame(r: &mut Reader) -> ::std::result::Result<OAServiceFra
                     seen |= 8;
                     field_arguments = r.raw_value()?;
                 }
+                "timeout_ms" => {
+                    if seen & 16 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 16;
+                    field_timeout_ms = Some(r.integer(i64::MIN, i64::MAX)?);
+                }
                 _ => {
                     return r.refuse("unknown_field");
                 }
@@ -1882,6 +2702,7 @@ fn decode_oa_service_frame(r: &mut Reader) -> ::std::result::Result<OAServiceFra
         service: field_service,
         method: field_method,
         arguments: field_arguments,
+        timeout_ms: field_timeout_ms,
     })
 }
 
@@ -2209,6 +3030,63 @@ fn decode_oa_model_catalog_fit_result(r: &mut Reader) -> ::std::result::Result<O
     })
 }
 
+fn decode_oa_model_catalog_fit_recipes_result(r: &mut Reader) -> ::std::result::Result<OAModelCatalogFitRecipesResult, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_value: ::std::option::Option<RecipeFitResult> = None;
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "value" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_value = Some(decode_recipe_fit_result(r)?);
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let Some(field_value) = field_value else {
+        return r.refuse("missing_field");
+    };
+    Ok(OAModelCatalogFitRecipesResult {
+        value: field_value,
+    })
+}
+
 pub fn decode(data: &[u8]) -> ::std::result::Result<Ref, Refusal> {
     let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
     r.skip_ws();
@@ -2281,6 +3159,24 @@ impl JsonRecord for ManifestResult {
     }
 }
 
+impl JsonRecord for Representation {
+    fn to_json(&self) -> ::std::vec::Vec<u8> {
+        let mut out = ::std::vec::Vec::new();
+        enc_representation(&mut out, self, 0);
+        out
+    }
+    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        r.skip_ws();
+        let v = decode_representation(&mut r)?;
+        r.skip_ws();
+        if r.pos < r.buf.len() {
+            return r.refuse("trailing_bytes");
+        }
+        Ok(v)
+    }
+}
+
 impl JsonRecord for FitEntry {
     fn to_json(&self) -> ::std::vec::Vec<u8> {
         let mut out = ::std::vec::Vec::new();
@@ -2317,6 +3213,42 @@ impl JsonRecord for FitResult {
     }
 }
 
+impl JsonRecord for RecipeFit {
+    fn to_json(&self) -> ::std::vec::Vec<u8> {
+        let mut out = ::std::vec::Vec::new();
+        enc_recipe_fit(&mut out, self, 0);
+        out
+    }
+    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        r.skip_ws();
+        let v = decode_recipe_fit(&mut r)?;
+        r.skip_ws();
+        if r.pos < r.buf.len() {
+            return r.refuse("trailing_bytes");
+        }
+        Ok(v)
+    }
+}
+
+impl JsonRecord for RecipeFitResult {
+    fn to_json(&self) -> ::std::vec::Vec<u8> {
+        let mut out = ::std::vec::Vec::new();
+        enc_recipe_fit_result(&mut out, self, 0);
+        out
+    }
+    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
+        let mut r = Reader { buf: data, pos: 0, depth: 0, limit: DEPTH_LIMIT };
+        r.skip_ws();
+        let v = decode_recipe_fit_result(&mut r)?;
+        r.skip_ws();
+        if r.pos < r.buf.len() {
+            return r.refuse("trailing_bytes");
+        }
+        Ok(v)
+    }
+}
+
 fn service_check_ref(_v: &Ref) -> ::std::result::Result<(), Refusal> {
     Ok(())
 }
@@ -2332,6 +3264,14 @@ fn service_check_oa_model_manifest_resolve_arguments(v: &OAModelManifestResolveA
 }
 
 fn service_check_oa_model_catalog_fit_arguments(_v: &OAModelCatalogFitArguments) -> ::std::result::Result<(), Refusal> {
+    Ok(())
+}
+
+fn service_check_oa_model_catalog_fit_recipes_arguments(v: &OAModelCatalogFitRecipesArguments) -> ::std::result::Result<(), Refusal> {
+    let r = Reader { buf: &[], pos: 0, depth: 0, limit: DEPTH_LIMIT };
+    if !(0..=16384).contains(&v.width) { return r.refuse("bad_value"); }
+    if !(0..=16384).contains(&v.height) { return r.refuse("bad_value"); }
+    if !(0..=1000000).contains(&v.frames) { return r.refuse("bad_value"); }
     Ok(())
 }
 
@@ -2376,6 +3316,19 @@ fn service_encode<T>(value: &T, check: fn(&T) -> ::std::result::Result<(), Refus
     Ok(data)
 }
 
+fn service_exchange_timed<T: FrameTransport>(transport: &T, mut request: OAServiceFrame) -> ::std::result::Result<::std::vec::Vec<u8>, CallError<T::Error>> {
+    let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
+    request.timeout_ms = Some(0);
+    let timed = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
+    // The closed, depth-zero envelope writes timeout_ms last. Anchor the
+    // split after the arguments, which can contain opaque JSON.
+    let prefix = timed.strip_suffix(b"\"timeout_ms\": 0\n}").ok_or_else(|| {
+        CallError::Refusal(Refusal { word: "malformed", offset: timed.len() })
+    })?;
+    let value = prefix.len() + b"\"timeout_ms\": ".len();
+    transport.exchange_frame_timed(&frame, &timed[..value], &timed[value + 1..]).map_err(CallError::Transport)
+}
+
 /// Same-account identity-bound model lookup through explicitly configured
 /// registry providers. A resolved request contains a nonempty verified-format
 /// digest and a complete HTTP(S) mapping, anonymous or naming the
@@ -2407,9 +3360,8 @@ impl<T: FrameTransport> ModelResolver for ModelResolverClient<T> {
     fn resolve(&self, reference: Ref) -> ::std::result::Result<LookupResult, Self::Error> {
         let args = OAModelResolverResolveArguments { reference };
         let arguments = service_encode(&args, service_check_oa_model_resolver_resolve_arguments, enc_oa_model_resolver_resolve_arguments, decode_oa_model_resolver_resolve_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.model/resolver@1".into(), method: "Resolve".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.model/resolver@1".into(), method: "Resolve".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -2469,9 +3421,8 @@ impl<T: FrameTransport> ModelManifest for ModelManifestClient<T> {
     fn resolve(&self, reference: Ref) -> ::std::result::Result<ManifestResult, Self::Error> {
         let args = OAModelManifestResolveArguments { reference };
         let arguments = service_encode(&args, service_check_oa_model_manifest_resolve_arguments, enc_oa_model_manifest_resolve_arguments, decode_oa_model_manifest_resolve_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.model/manifest@1".into(), method: "Resolve".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.model/manifest@1".into(), method: "Resolve".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -2505,6 +3456,13 @@ pub trait ModelCatalog {
     /// no weight file, sends no request to a registry, submits no job and
     /// changes nothing.
     fn fit(&self, model_use: CatalogUse) -> ::std::result::Result<FitResult, Self::Error>;
+    /// Rank the catalogue's whole-task recipes for use against this machine, as
+    /// Fit ranks single-file entries. width, height and frames describe the
+    /// task and select a measured preset; zero asks for no estimate. Reads
+    /// abstraction.resource/table@1, abstraction.router/router@1 Offer and
+    /// abstraction.storage/inventory@1 Find. Reads no weight file, submits no
+    /// job and changes nothing.
+    fn fit_recipes(&self, model_use: CatalogUse, width: i64, height: i64, frames: i64) -> ::std::result::Result<RecipeFitResult, Self::Error>;
 }
 
 pub struct ModelCatalogClient<T> {
@@ -2526,9 +3484,8 @@ impl<T: FrameTransport> ModelCatalog for ModelCatalogClient<T> {
     fn fit(&self, model_use: CatalogUse) -> ::std::result::Result<FitResult, Self::Error> {
         let args = OAModelCatalogFitArguments { model_use };
         let arguments = service_encode(&args, service_check_oa_model_catalog_fit_arguments, enc_oa_model_catalog_fit_arguments, decode_oa_model_catalog_fit_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.model/catalog@1".into(), method: "Fit".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.model/catalog@1".into(), method: "Fit".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -2544,6 +3501,29 @@ impl<T: FrameTransport> ModelCatalog for ModelCatalogClient<T> {
             return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));
         }
         let result = service_decode(&reply.payload, decode_oa_model_catalog_fit_result).map_err(CallError::Refusal)?;
+        Ok(result.value)
+    }
+
+    fn fit_recipes(&self, model_use: CatalogUse, width: i64, height: i64, frames: i64) -> ::std::result::Result<RecipeFitResult, Self::Error> {
+        let args = OAModelCatalogFitRecipesArguments { model_use, width, height, frames };
+        let arguments = service_encode(&args, service_check_oa_model_catalog_fit_recipes_arguments, enc_oa_model_catalog_fit_recipes_arguments, decode_oa_model_catalog_fit_recipes_arguments).map_err(CallError::Refusal)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.model/catalog@1".into(), method: "FitRecipes".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
+        let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
+        if reply.version != 1 {
+            return Err(CallError::Dispatch("unknown_version"));
+        }
+        if reply.service != "abstraction.model/catalog@1" || reply.method != "FitRecipes" {
+            return Err(CallError::Dispatch("mismatched_response"));
+        }
+        if !reply.ok {
+            let error = service_decode(&reply.payload, decode_oa_service_error).map_err(CallError::Refusal)?;
+            if error.code.is_empty() {
+                return Err(CallError::Dispatch("invalid_error"));
+            }
+            return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));
+        }
+        let result = service_decode(&reply.payload, decode_oa_model_catalog_fit_recipes_result).map_err(CallError::Refusal)?;
         Ok(result.value)
     }
 }
@@ -2759,6 +3739,63 @@ pub fn decode_manifest_result_document(data: &[u8]) -> ::std::result::Result<Man
     Ok(v)
 }
 
+fn named_encode_representation(v: &Representation, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
+        let mut out = ::std::vec::Vec::new();
+        enc_representation(&mut out, v, depth);
+        out
+    })) {
+        Ok(out) => Ok(out),
+        Err(p) => match p.downcast::<Refusal>() {
+            Ok(e) => Err(*e),
+            Err(p) => ::std::panic::resume_unwind(p),
+        },
+    }
+}
+
+fn decode_representation_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(Representation, usize), Refusal> {
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    if depth < 0 || limit < 1 {
+        return r.refuse("depth_exceeded");
+    }
+    r.skip_ws();
+    let v = decode_representation(&mut r)?;
+    Ok((v, r.pos))
+}
+
+fn check_representation(v: &Representation, depth: i32, limit: i32) -> ::std::result::Result<(), Refusal> {
+    if depth < 0 || limit < 1 {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_representation(v, depth)?;
+    decode_representation_at(&out, depth, limit).map(|_| ())
+}
+
+fn encode_representation_at(v: &Representation, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    if !(0..DEPTH_LIMIT).contains(&depth) {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_representation(v, depth)?;
+    decode_representation_at(&out, depth, DEPTH_LIMIT)?;
+    Ok(out)
+}
+
+pub fn encode_representation_document(v: &Representation) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    let mut out = encode_representation_at(v, 0)?;
+    out.push(b'\n');
+    Ok(out)
+}
+
+pub fn decode_representation_document(data: &[u8]) -> ::std::result::Result<Representation, Refusal> {
+    let (v, n) = decode_representation_at(data, 0, DEPTH_LIMIT)?;
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    r.skip_ws();
+    if r.pos != data.len() {
+        return r.refuse("trailing_bytes");
+    }
+    Ok(v)
+}
+
 fn named_encode_fit_entry(v: &FitEntry, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
     match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
         let mut out = ::std::vec::Vec::new();
@@ -2873,6 +3910,120 @@ pub fn decode_fit_result_document(data: &[u8]) -> ::std::result::Result<FitResul
     Ok(v)
 }
 
+fn named_encode_recipe_fit(v: &RecipeFit, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
+        let mut out = ::std::vec::Vec::new();
+        enc_recipe_fit(&mut out, v, depth);
+        out
+    })) {
+        Ok(out) => Ok(out),
+        Err(p) => match p.downcast::<Refusal>() {
+            Ok(e) => Err(*e),
+            Err(p) => ::std::panic::resume_unwind(p),
+        },
+    }
+}
+
+fn decode_recipe_fit_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(RecipeFit, usize), Refusal> {
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    if depth < 0 || limit < 1 {
+        return r.refuse("depth_exceeded");
+    }
+    r.skip_ws();
+    let v = decode_recipe_fit(&mut r)?;
+    Ok((v, r.pos))
+}
+
+fn check_recipe_fit(v: &RecipeFit, depth: i32, limit: i32) -> ::std::result::Result<(), Refusal> {
+    if depth < 0 || limit < 1 {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_recipe_fit(v, depth)?;
+    decode_recipe_fit_at(&out, depth, limit).map(|_| ())
+}
+
+fn encode_recipe_fit_at(v: &RecipeFit, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    if !(0..DEPTH_LIMIT).contains(&depth) {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_recipe_fit(v, depth)?;
+    decode_recipe_fit_at(&out, depth, DEPTH_LIMIT)?;
+    Ok(out)
+}
+
+pub fn encode_recipe_fit_document(v: &RecipeFit) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    let mut out = encode_recipe_fit_at(v, 0)?;
+    out.push(b'\n');
+    Ok(out)
+}
+
+pub fn decode_recipe_fit_document(data: &[u8]) -> ::std::result::Result<RecipeFit, Refusal> {
+    let (v, n) = decode_recipe_fit_at(data, 0, DEPTH_LIMIT)?;
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    r.skip_ws();
+    if r.pos != data.len() {
+        return r.refuse("trailing_bytes");
+    }
+    Ok(v)
+}
+
+fn named_encode_recipe_fit_result(v: &RecipeFitResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
+        let mut out = ::std::vec::Vec::new();
+        enc_recipe_fit_result(&mut out, v, depth);
+        out
+    })) {
+        Ok(out) => Ok(out),
+        Err(p) => match p.downcast::<Refusal>() {
+            Ok(e) => Err(*e),
+            Err(p) => ::std::panic::resume_unwind(p),
+        },
+    }
+}
+
+fn decode_recipe_fit_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(RecipeFitResult, usize), Refusal> {
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    if depth < 0 || limit < 1 {
+        return r.refuse("depth_exceeded");
+    }
+    r.skip_ws();
+    let v = decode_recipe_fit_result(&mut r)?;
+    Ok((v, r.pos))
+}
+
+fn check_recipe_fit_result(v: &RecipeFitResult, depth: i32, limit: i32) -> ::std::result::Result<(), Refusal> {
+    if depth < 0 || limit < 1 {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_recipe_fit_result(v, depth)?;
+    decode_recipe_fit_result_at(&out, depth, limit).map(|_| ())
+}
+
+fn encode_recipe_fit_result_at(v: &RecipeFitResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    if !(0..DEPTH_LIMIT).contains(&depth) {
+        return Err(Refusal { word: "depth_exceeded", offset: 0 });
+    }
+    let out = named_encode_recipe_fit_result(v, depth)?;
+    decode_recipe_fit_result_at(&out, depth, DEPTH_LIMIT)?;
+    Ok(out)
+}
+
+pub fn encode_recipe_fit_result_document(v: &RecipeFitResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal> {
+    let mut out = encode_recipe_fit_result_at(v, 0)?;
+    out.push(b'\n');
+    Ok(out)
+}
+
+pub fn decode_recipe_fit_result_document(data: &[u8]) -> ::std::result::Result<RecipeFitResult, Refusal> {
+    let (v, n) = decode_recipe_fit_result_at(data, 0, DEPTH_LIMIT)?;
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    r.skip_ws();
+    if r.pos != data.len() {
+        return r.refuse("trailing_bytes");
+    }
+    Ok(v)
+}
+
 /// Items generated crates that include this one, and conformance drivers,
 /// reach. Nothing here is API; it may change in any release.
 pub mod internal {
@@ -2912,6 +4063,18 @@ pub mod internal {
         super::encode_manifest_result_at(v, depth)
     }
 
+    pub fn decode_representation_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::Representation, usize), super::Refusal> {
+        super::decode_representation_at(data, depth, limit)
+    }
+
+    pub fn check_representation(v: &super::Representation, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal> {
+        super::check_representation(v, depth, limit)
+    }
+
+    pub fn encode_representation_at(v: &super::Representation, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal> {
+        super::encode_representation_at(v, depth)
+    }
+
     pub fn decode_fit_entry_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::FitEntry, usize), super::Refusal> {
         super::decode_fit_entry_at(data, depth, limit)
     }
@@ -2934,5 +4097,29 @@ pub mod internal {
 
     pub fn encode_fit_result_at(v: &super::FitResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal> {
         super::encode_fit_result_at(v, depth)
+    }
+
+    pub fn decode_recipe_fit_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::RecipeFit, usize), super::Refusal> {
+        super::decode_recipe_fit_at(data, depth, limit)
+    }
+
+    pub fn check_recipe_fit(v: &super::RecipeFit, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal> {
+        super::check_recipe_fit(v, depth, limit)
+    }
+
+    pub fn encode_recipe_fit_at(v: &super::RecipeFit, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal> {
+        super::encode_recipe_fit_at(v, depth)
+    }
+
+    pub fn decode_recipe_fit_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::RecipeFitResult, usize), super::Refusal> {
+        super::decode_recipe_fit_result_at(data, depth, limit)
+    }
+
+    pub fn check_recipe_fit_result(v: &super::RecipeFitResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal> {
+        super::check_recipe_fit_result(v, depth, limit)
+    }
+
+    pub fn encode_recipe_fit_result_at(v: &super::RecipeFitResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal> {
+        super::encode_recipe_fit_result_at(v, depth)
     }
 }

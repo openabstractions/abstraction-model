@@ -72,8 +72,7 @@ refs:
 
 env:
   MODELGET_STORE         where jobs live (default: job-store in the per-user data folder)
-  ABSTRACTION_STORE      the same thing under its generic name, shared with jobd
-  ABSTRACTION_NAS_STORE  a job store on a share, watched by a jobd elsewhere
+  ABSTRACTION_STORE      the same thing under its generic name
   ABSTRACTION_CRED_HF    bearer token for gated HuggingFace repos
   HF_TOKEN               accepted as an alias for the above
 
@@ -82,16 +81,13 @@ command's: abstraction.storage/inventory@1, composed by the runtime over every
 declared source. "inventoryd snapshot --json" prints one source's reading of
 the stores on this machine, with the model descriptor each store publishes.
 
-Where a download actually happens is a property of the machine, not an argument.
-If a system downloader is running (jobd) it takes the work and decides for
-itself whether that means a NAS, the OS transfer service, or its own two hands.
-If none is running, the transfer happens in this process and stops when it does
-— which is the bottom of the chain, not a failure. "jobd start" changes that.
+The transfer happens in this process and stops when it does. "modelget resume"
+finishes interrupted transfers.
 
-The token is NEVER written to the job record — the record names the credential
+The token is NEVER written to the job record. The record names the credential,
 and the value is resolved from the environment at the moment of the request.
-Anything resuming this job later (jobd, another machine) needs the variable set
-in its own environment too.`)
+Anything resuming this job later needs the variable set in its own environment
+too.`)
 }
 
 func fatal(err error) {
@@ -100,10 +96,8 @@ func fatal(err error) {
 }
 
 // storeRoot finds the job store, and MODELGET_STORE wins because this is
-// modelget. ABSTRACTION_STORE is the generic name jobd and anything else that
-// speaks the job record use; honouring it means the supervisor and this tool see
-// one store by default rather than two, which is the point of a store that is
-// just files.
+// modelget. ABSTRACTION_STORE is the generic name every tool that speaks the
+// job record uses, so those tools see one store by default.
 func storeRoot() string {
 	for _, name := range []string{"MODELGET_STORE", "ABSTRACTION_STORE"} {
 		if v := os.Getenv(name); v != "" {
@@ -138,29 +132,9 @@ func registry() *model.Registry {
 	)
 }
 
-// The hand-rolled tier chain that used to live here is gone.
-//
-// It imported bits and nas directly and ranked them itself — NAS first, then
-// the OS transfer service, then this process — which is an application deciding
-// who fetches its bytes. That is the departure discover.go warns about in its
-// own comment: a library that logs does not know which sink is configured.
-//
-// It also duplicated the priority order that tiers.go owns, and found the NAS
-// through nas.FromEnv() — an environment variable — while jobd found it through
-// the machine config file. Two discovery mechanisms that disagreed, which is how
-// modelget picked BITS in the same session where jobd picked the NAS.
-//
-// One consequence worth stating rather than discovering later: reaching the NAS
-// or BITS now requires a supervisor to be running (`jobd start`). Without one,
-// modelget downloads in this process, which is the bottom of the chain and not a
-// failure.
-//
-// The one thing genuinely lost is that the NAS used to stage model files under
-// "models/" rather than the generic "files/", because this layer knew what it
-// was carrying. That was the specific naming the generic, which is the right
-// direction — but it only affects a staging path on the NAS, and the file still
-// arrives where the caller asked. It belongs in the sink, which is a storage
-// layer that does not exist yet.
+// modelget downloads in this process. Delegating to a NAS or the OS transfer
+// service needs a store supervisor, and none exists since 0.1.8
+// (docs/REMOVED.md).
 
 // hfToken bridges the well-known HF_TOKEN to the generic credential name the
 // download layer resolves. Setting it in this process's environment means a
@@ -187,12 +161,6 @@ func cmdGet(ctx context.Context, args []string) {
 	fs := flag.NewFlagSet("get", flag.ContinueOnError)
 	out := fs.String("o", ".", "destination directory, or a file path")
 	background := fs.Bool("background", false, "submit and exit immediately, rather than watching")
-	// --here is gone. It asked this program to choose a tier, which is the one
-	// decision the whole design takes away from applications: whoever wants a
-	// model wants the model, and which machine fetches it is a property of the
-	// machine. To watch a transfer happen in front of you, stop the supervisor
-	// (`jobd stop`) — that is the same request, made of the machine rather than
-	// smuggled through the application.
 	ref := need(fs, args, "a model reference")[0]
 
 	// The store comes from THIS tool's resolution, not the download layer's,
@@ -267,9 +235,6 @@ func cmdGet(ctx context.Context, args []string) {
 // process would do. Nothing here is privileged and nothing is in memory: whether
 // the bytes are moving in this process, in a service, or on another machine, the
 // picture comes from the same place.
-//
-// It used to reconcile delegated jobs as it went, because this program was its
-// own supervisor. It is not any more.
 func watch(ctx context.Context, store job.Store, id string) error {
 	sub := job.Watch(store, download.Kind)
 	defer sub.Close()
@@ -358,11 +323,8 @@ func cmdResume(ctx context.Context, args []string) {
 	// work whose owner is gone. That is a legitimate thing for a person at a
 	// command line to ask for, and it is still the bottom tier — it adopts
 	// orphans and runs them HERE, it does not choose a machine.
-	//
-	// Reconciling delegated jobs has gone with the tier chain. Anything handed
-	// to BITS or a NAS was handed there by a supervisor, and that supervisor is
-	// what reconciles it; `jobd start` is the answer, not a second implementation
-	// of jobd hiding in this command.
+	// It reconciles no delegated job: only a store supervisor delegates, and
+	// none exists since 0.1.8.
 	r := download.NewRunner(store, hostOwner())
 	n, err := r.Adopt(ctx)
 	if err != nil {

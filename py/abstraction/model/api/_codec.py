@@ -164,6 +164,11 @@ class FitOutcome(_StrEnum):
     FORBIDDEN = "forbidden"
 
 
+class RepresentationKind(_StrEnum):
+    PLAIN = "plain"
+    OA_ARCHIVE = "oa-archive"
+
+
 class ServiceErrorCode(_StrEnum):
     HANDLER_ERROR = "handler_error"
     INVALID_RESULT = "invalid_result"
@@ -171,6 +176,7 @@ class ServiceErrorCode(_StrEnum):
     UNKNOWN_SERVICE = "unknown_service"
     UNKNOWN_METHOD = "unknown_method"
     WRONG_MODE = "wrong_mode"
+    INTERNAL = "internal"
 
 
 RESOLVER_OPERATIONS = ["Registry", "Resolve"]
@@ -226,6 +232,22 @@ class ManifestResult:
 
 
 @dataclasses.dataclass(kw_only=True)
+class Representation:
+    """One representation of a catalogue entry's file. digest (sha256:<hex>) and
+    size are the representation's own bytes; a plain representation's digest is
+    the entry's digest. For oa-archive, entry is the zip entry name inside the
+    archive that holds the file, never a path, and encodings the unit encodings
+    it uses beside stored. The entry's digest stays the decoded file's: fit,
+    router aliases and rights see one model file."""
+
+    kind: RepresentationKind | str = ""
+    digest: str = ""
+    size: int = 0
+    entry: str = ""
+    encodings: list[str] = dataclasses.field(default_factory=list)
+
+
+@dataclasses.dataclass(kw_only=True)
 class FitEntry:
     """One ranked catalogue entry for the asked use. title is the catalogue's
     display name. family is the model family a runtime's router names.
@@ -238,7 +260,9 @@ class FitEntry:
     for this computer and names the paired runtime that serves the entry
     otherwise; it is empty for download. download_bytes is 0 when served.
     license is an SPDX license expression. source and digest (sha256:<hex>) name
-    the one file to fetch (MODEL-K4); a source is never a path."""
+    the one file to fetch (MODEL-K4); a source is never a path. representations,
+    when present, lists the forms the catalogue vouches for of that one file
+    (MODEL-K13); absent, the file is plain."""
 
     title: str = ""
     family: str = ""
@@ -251,24 +275,68 @@ class FitEntry:
     license: str = ""
     source: Ref = dataclasses.field(default_factory=Ref)
     digest: str = ""
+    representations: list[Representation] = dataclasses.field(default_factory=list)
 
 
 @dataclasses.dataclass(kw_only=True)
 class FitResult:
     """fitted carries the catalogue version and every entry of the use in rank
-    order, strongest first; the first entry that fits or is served is the pick.
-    pool_bytes is what a new card:0 lease could take now without a yield: the
-    lease book's free amount (RES-L2), net of measured use and the unoccupied
-    part of every live lease. A card carved from memory, or one the instrument
-    cannot read, takes the machine's memory pool. Every other outcome carries an
-    empty version, a zero pool and no entries. invalid is a use the catalogue
-    does not list; unavailable is a pool or offer read that could not answer;
-    forbidden is a receiving boundary or policy refusal."""
+    order, strongest first. pick is the index of the first entry in rank order
+    that this machine serves or that fits here, and smallest the index of the
+    entry this machine could run with the least need; an entry a paired runtime
+    serves is neither. Each is absent when there is none. pool_bytes is what a
+    new card:0 lease could take now without a yield: the lease book's free
+    amount (RES-L2), net of measured use and the unoccupied part of every live
+    lease. A card carved from memory, or one the instrument cannot read, takes
+    the machine's memory pool. Every other outcome carries an empty version, a
+    zero pool and no entries. invalid is a use the catalogue does not list;
+    unavailable is a pool or offer read that could not answer; forbidden is a
+    receiving boundary or policy refusal."""
 
     outcome: FitOutcome | None = None
     catalog_version: str = ""
     pool_bytes: int = 0
     entries: list[FitEntry] = dataclasses.field(default_factory=list)
+    pick: int | None = None
+    smallest: int | None = None
+
+
+@dataclasses.dataclass(kw_only=True)
+class RecipeFit:
+    """One ranked whole-task recipe for the asked use: a model set and engine that
+    run the task together. recipe is the name a runtime's router offers for it,
+    and title its display name. fit and availability follow MODEL-K2 with
+    need_bytes the recipe's measured peak. complete is true when the storage
+    inventory records every member file of the recipe in some store of this
+    computer or its download archive; it names no file, store or path.
+    download_bytes is 0 when complete and the members' total size otherwise.
+    estimate_seconds is present only when the asked width, height and frames
+    equal a preset the recipe's owner measured on its reviewed engine, and is
+    that measured time; any other shape omits it."""
+
+    recipe: str = ""
+    title: str = ""
+    fit: Fit | str = ""
+    availability: Availability | None = None
+    need_bytes: int = 0
+    download_bytes: int = 0
+    complete: bool = False
+    estimate_seconds: int | None = None
+
+
+@dataclasses.dataclass(kw_only=True)
+class RecipeFitResult:
+    """fitted carries the catalogue version and every recipe the catalogue lists
+    for the use, in catalogue rank order. pick is the index of the first recipe
+    that is complete and fits, else the first that is complete and slow, else
+    the first that fits; absent when there is none. Other outcomes carry an
+    empty version, a zero pool and no recipes, as FitResult does."""
+
+    outcome: FitOutcome | None = None
+    catalog_version: str = ""
+    pool_bytes: int = 0
+    recipes: list[RecipeFit] = dataclasses.field(default_factory=list)
+    pick: int | None = None
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -287,11 +355,20 @@ class _ModelCatalogFitArguments:
 
 
 @dataclasses.dataclass(kw_only=True)
+class _ModelCatalogFitRecipesArguments:
+    use: CatalogUse | None = None
+    width: int = 0
+    height: int = 0
+    frames: int = 0
+
+
+@dataclasses.dataclass(kw_only=True)
 class _ServiceFrame:
     version: int = 0
     service: str = ""
     method: str = ""
     arguments: bytes | str = ""
+    timeout_ms: int | None = None
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -322,6 +399,11 @@ class _ModelManifestResolveResult:
 @dataclasses.dataclass(kw_only=True)
 class _ModelCatalogFitResult:
     value: FitResult = dataclasses.field(default_factory=FitResult)
+
+
+@dataclasses.dataclass(kw_only=True)
+class _ModelCatalogFitRecipesResult:
+    value: RecipeFitResult = dataclasses.field(default_factory=RecipeFitResult)
 
 
 def _write_ref(out, v, depth):
@@ -413,6 +495,65 @@ def _write_manifest_result(out, v, depth):
     out += b"}"
 
 
+def _write_representation(out, v, depth):
+    if isinstance(v.digest, str):
+        _size = len(v.digest.encode("utf-8", "surrogatepass"))
+        if _size < 1 or _size > 135: raise Refusal("bad_value", 0)
+    if isinstance(v.digest, str) and not all(c in "abcdefghijklmnopqrstuvwxyz0123456789_.:-" for c in v.digest): raise Refusal("bad_value", 0)
+    if isinstance(v.entry, str):
+        _size = len(v.entry.encode("utf-8", "surrogatepass"))
+        if _size > 256: raise Refusal("bad_value", 0)
+    if isinstance(v.entry, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.entry): raise Refusal("bad_value", 0)
+    if isinstance(v.encodings, list):
+        _size = len(v.encodings)
+        if _size > 8: raise Refusal("bad_value", 0)
+    if isinstance(v.encodings, list):
+        for oa_element in v.encodings:
+            if isinstance(oa_element, str):
+                _size = len(oa_element.encode("utf-8", "surrogatepass"))
+                if _size < 1 or _size > 32: raise Refusal("bad_value", 0)
+    if isinstance(v.encodings, list):
+        for oa_element in v.encodings:
+            if isinstance(oa_element, str) and not all(c in "abcdefghijklmnopqrstuvwxyz0123456789_.:-" for c in oa_element): raise Refusal("bad_value", 0)
+    if not isinstance(v.kind, str):
+        raise Refusal("wrong_type", 0)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "kind")
+    out += b": "
+    _esc(out, v.kind)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "digest")
+    out += b": "
+    _esc(out, v.digest)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "size")
+    out += b": "
+    _num(out, v.size)
+    if v.entry:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "entry")
+        out += b": "
+        _esc(out, v.entry)
+    if v.encodings:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "encodings")
+        out += b": "
+        _strs(out, v.encodings, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
 def _write_fit_entry(out, v, depth):
     if isinstance(v.title, str):
         _size = len(v.title.encode("utf-8", "surrogatepass"))
@@ -429,6 +570,9 @@ def _write_fit_entry(out, v, depth):
     if isinstance(v.digest, str):
         _size = len(v.digest.encode("utf-8", "surrogatepass"))
         if _size > 71: raise Refusal("bad_value", 0)
+    if isinstance(v.representations, list):
+        _size = len(v.representations)
+        if _size > 4: raise Refusal("bad_value", 0)
     if not isinstance(v.fit, str):
         raise Refusal("wrong_type", 0)
     _closed_enum(Availability, v.availability)
@@ -498,12 +642,23 @@ def _write_fit_entry(out, v, depth):
     _esc(out, "digest")
     out += b": "
     _esc(out, v.digest)
+    if v.representations:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "representations")
+        out += b": "
+        _write_list(out, v.representations, depth + 1, _write_representation)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
 
 
 def _write_fit_result(out, v, depth):
+    if v.pick is not None and type(v.pick) is not int: raise Refusal("wrong_type", 0)
+    if v.pick is not None and not (-9223372036854775808 <= v.pick <= 9223372036854775807): raise Refusal("number_spelling", 0)
+    if v.smallest is not None and type(v.smallest) is not int: raise Refusal("wrong_type", 0)
+    if v.smallest is not None and not (-9223372036854775808 <= v.smallest <= 9223372036854775807): raise Refusal("number_spelling", 0)
     if isinstance(v.catalog_version, str):
         _size = len(v.catalog_version.encode("utf-8", "surrogatepass"))
         if _size > 32: raise Refusal("bad_value", 0)
@@ -535,6 +690,140 @@ def _write_fit_result(out, v, depth):
     _esc(out, "entries")
     out += b": "
     _write_list(out, v.entries, depth + 1, _write_fit_entry)
+    if v.pick is not None:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "pick")
+        out += b": "
+        _num(out, v.pick)
+    if v.smallest is not None:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "smallest")
+        out += b": "
+        _num(out, v.smallest)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_recipe_fit(out, v, depth):
+    if v.estimate_seconds is not None and type(v.estimate_seconds) is not int: raise Refusal("wrong_type", 0)
+    if v.estimate_seconds is not None and not (-9223372036854775808 <= v.estimate_seconds <= 9223372036854775807): raise Refusal("number_spelling", 0)
+    if isinstance(v.recipe, str):
+        _size = len(v.recipe.encode("utf-8", "surrogatepass"))
+        if _size < 1 or _size > 128: raise Refusal("bad_value", 0)
+    if isinstance(v.recipe, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.recipe): raise Refusal("bad_value", 0)
+    if isinstance(v.title, str):
+        _size = len(v.title.encode("utf-8", "surrogatepass"))
+        if _size < 1 or _size > 64: raise Refusal("bad_value", 0)
+    if type(v.need_bytes) is not int: raise Refusal("wrong_type", 0)
+    if v.need_bytes < 0 or v.need_bytes > 9223372036854775807: raise Refusal("bad_value", 0)
+    if type(v.download_bytes) is not int: raise Refusal("wrong_type", 0)
+    if v.download_bytes < 0 or v.download_bytes > 9223372036854775807: raise Refusal("bad_value", 0)
+    if v.estimate_seconds is not None:
+        if type(v.estimate_seconds) is not int: raise Refusal("wrong_type", 0)
+        if v.estimate_seconds < 1 or v.estimate_seconds > 9223372036854775807: raise Refusal("bad_value", 0)
+    if not isinstance(v.fit, str):
+        raise Refusal("wrong_type", 0)
+    _closed_enum(Availability, v.availability)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "recipe")
+    out += b": "
+    _esc(out, v.recipe)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "title")
+    out += b": "
+    _esc(out, v.title)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "fit")
+    out += b": "
+    _esc(out, v.fit)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "availability")
+    out += b": "
+    _esc(out, v.availability)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "need_bytes")
+    out += b": "
+    _num(out, v.need_bytes)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "download_bytes")
+    out += b": "
+    _num(out, v.download_bytes)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "complete")
+    out += b": "
+    out += b"true" if v.complete else b"false"
+    if v.estimate_seconds is not None:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "estimate_seconds")
+        out += b": "
+        _num(out, v.estimate_seconds)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_recipe_fit_result(out, v, depth):
+    if v.pick is not None and type(v.pick) is not int: raise Refusal("wrong_type", 0)
+    if v.pick is not None and not (-9223372036854775808 <= v.pick <= 9223372036854775807): raise Refusal("number_spelling", 0)
+    if isinstance(v.catalog_version, str):
+        _size = len(v.catalog_version.encode("utf-8", "surrogatepass"))
+        if _size > 32: raise Refusal("bad_value", 0)
+    if isinstance(v.recipes, list):
+        _size = len(v.recipes)
+        if _size > 64: raise Refusal("bad_value", 0)
+    _closed_enum(FitOutcome, v.outcome)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "outcome")
+    out += b": "
+    _esc(out, v.outcome)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "catalog_version")
+    out += b": "
+    _esc(out, v.catalog_version)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "pool_bytes")
+    out += b": "
+    _num(out, v.pool_bytes)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "recipes")
+    out += b": "
+    _write_list(out, v.recipes, depth + 1, _write_recipe_fit)
+    if v.pick is not None:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "pick")
+        out += b": "
+        _num(out, v.pick)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -577,7 +866,46 @@ def _write_oa_model_catalog_fit_arguments(out, v, depth):
     out += b"}"
 
 
+def _write_oa_model_catalog_fit_recipes_arguments(out, v, depth):
+    if type(v.width) is not int: raise Refusal("wrong_type", 0)
+    if v.width < 0 or v.width > 16384: raise Refusal("bad_value", 0)
+    if type(v.height) is not int: raise Refusal("wrong_type", 0)
+    if v.height < 0 or v.height > 16384: raise Refusal("bad_value", 0)
+    if type(v.frames) is not int: raise Refusal("wrong_type", 0)
+    if v.frames < 0 or v.frames > 1000000: raise Refusal("bad_value", 0)
+    _closed_enum(CatalogUse, v.use)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "use")
+    out += b": "
+    _esc(out, v.use)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "width")
+    out += b": "
+    _num(out, v.width)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "height")
+    out += b": "
+    _num(out, v.height)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "frames")
+    out += b": "
+    _num(out, v.frames)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
 def _write_oa_service_frame(out, v, depth):
+    if v.timeout_ms is not None and type(v.timeout_ms) is not int: raise Refusal("wrong_type", 0)
+    if v.timeout_ms is not None and not (-9223372036854775808 <= v.timeout_ms <= 9223372036854775807): raise Refusal("number_spelling", 0)
     out += b"{"
     out += b"\n"
     _pad(out, depth + 1)
@@ -602,6 +930,13 @@ def _write_oa_service_frame(out, v, depth):
     _esc(out, "arguments")
     out += b": "
     out += v.arguments.encode("utf-8") if isinstance(v.arguments, str) else v.arguments
+    if v.timeout_ms is not None:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "timeout_ms")
+        out += b": "
+        _num(out, v.timeout_ms)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -692,6 +1027,18 @@ def _write_oa_model_catalog_fit_result(out, v, depth):
     _esc(out, "value")
     out += b": "
     _write_fit_result(out, v.value, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_model_catalog_fit_recipes_result(out, v, depth):
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "value")
+    out += b": "
+    _write_recipe_fit_result(out, v.value, depth + 1)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -1196,6 +1543,85 @@ def _read_manifest_result(r):
     return v
 
 
+def _read_representation(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = Representation()
+    seen = 0
+    r.ws()
+    unknown_keys = set()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "kind":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.kind = r.string()
+            elif key == "digest":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.digest = r.string()
+            elif key == "size":
+                if seen & 4:
+                    raise r.refuse("duplicate_field")
+                seen |= 4
+                v.size = r.integer(-9223372036854775808, 9223372036854775807)
+            elif key == "entry":
+                if seen & 8:
+                    raise r.refuse("duplicate_field")
+                seen |= 8
+                v.entry = r.string()
+            elif key == "encodings":
+                if seen & 16:
+                    raise r.refuse("duplicate_field")
+                seen |= 16
+                v.encodings = r.str_list()
+            else:
+                if key in unknown_keys:
+                    raise r.refuse("duplicate_key")
+                unknown_keys.add(key)
+                r.skip_value()
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 7 != 7:
+        raise r.refuse("missing_field")
+    _size = len(v.digest.encode("utf-8", "surrogatepass"))
+    if _size < 1 or _size > 135: raise r.refuse("bad_value")
+    if not all(c in "abcdefghijklmnopqrstuvwxyz0123456789_.:-" for c in v.digest): raise r.refuse("bad_value")
+    _size = len(v.entry.encode("utf-8", "surrogatepass"))
+    if _size > 256: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.entry): raise r.refuse("bad_value")
+    _size = len(v.encodings)
+    if _size > 8: raise r.refuse("bad_value")
+    if isinstance(v.encodings, list):
+        for oa_element in v.encodings:
+            _size = len(oa_element.encode("utf-8", "surrogatepass"))
+            if _size < 1 or _size > 32: raise r.refuse("bad_value")
+    if isinstance(v.encodings, list):
+        for oa_element in v.encodings:
+            if not all(c in "abcdefghijklmnopqrstuvwxyz0123456789_.:-" for c in oa_element): raise r.refuse("bad_value")
+    v.kind = _open_enum(RepresentationKind, v.kind)
+    return v
+
+
 def _read_fit_entry(r):
     if r.at() != _LBRACE:
         raise r.refuse("wrong_type")
@@ -1271,6 +1697,11 @@ def _read_fit_entry(r):
                     raise r.refuse("duplicate_field")
                 seen |= 1024
                 v.digest = r.string()
+            elif key == "representations":
+                if seen & 2048:
+                    raise r.refuse("duplicate_field")
+                seen |= 2048
+                v.representations = _read_list(r, _read_representation)
             else:
                 if key in unknown_keys:
                     raise r.refuse("duplicate_key")
@@ -1296,6 +1727,8 @@ def _read_fit_entry(r):
     if _size > 128: raise r.refuse("bad_value")
     _size = len(v.digest.encode("utf-8", "surrogatepass"))
     if _size > 71: raise r.refuse("bad_value")
+    _size = len(v.representations)
+    if _size > 4: raise r.refuse("bad_value")
     v.fit = _open_enum(Fit, v.fit)
     try:
         v.availability = Availability(v.availability)
@@ -1344,6 +1777,16 @@ def _read_fit_result(r):
                     raise r.refuse("duplicate_field")
                 seen |= 8
                 v.entries = _read_list(r, _read_fit_entry)
+            elif key == "pick":
+                if seen & 16:
+                    raise r.refuse("duplicate_field")
+                seen |= 16
+                v.pick = r.integer(-9223372036854775808, 9223372036854775807)
+            elif key == "smallest":
+                if seen & 32:
+                    raise r.refuse("duplicate_field")
+                seen |= 32
+                v.smallest = r.integer(-9223372036854775808, 9223372036854775807)
             else:
                 if key in unknown_keys:
                     raise r.refuse("duplicate_key")
@@ -1362,6 +1805,169 @@ def _read_fit_result(r):
     _size = len(v.catalog_version.encode("utf-8", "surrogatepass"))
     if _size > 32: raise r.refuse("bad_value")
     _size = len(v.entries)
+    if _size > 64: raise r.refuse("bad_value")
+    try:
+        v.outcome = FitOutcome(v.outcome)
+    except ValueError:
+        raise r.refuse("bad_enum") from None
+    return v
+
+
+def _read_recipe_fit(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = RecipeFit()
+    seen = 0
+    r.ws()
+    unknown_keys = set()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "recipe":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.recipe = r.string()
+            elif key == "title":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.title = r.string()
+            elif key == "fit":
+                if seen & 4:
+                    raise r.refuse("duplicate_field")
+                seen |= 4
+                v.fit = r.string()
+            elif key == "availability":
+                if seen & 8:
+                    raise r.refuse("duplicate_field")
+                seen |= 8
+                v.availability = r.string()
+            elif key == "need_bytes":
+                if seen & 16:
+                    raise r.refuse("duplicate_field")
+                seen |= 16
+                v.need_bytes = r.integer(-9223372036854775808, 9223372036854775807)
+            elif key == "download_bytes":
+                if seen & 32:
+                    raise r.refuse("duplicate_field")
+                seen |= 32
+                v.download_bytes = r.integer(-9223372036854775808, 9223372036854775807)
+            elif key == "complete":
+                if seen & 64:
+                    raise r.refuse("duplicate_field")
+                seen |= 64
+                v.complete = r.boolean()
+            elif key == "estimate_seconds":
+                if seen & 128:
+                    raise r.refuse("duplicate_field")
+                seen |= 128
+                v.estimate_seconds = r.integer(-9223372036854775808, 9223372036854775807)
+            else:
+                if key in unknown_keys:
+                    raise r.refuse("duplicate_key")
+                unknown_keys.add(key)
+                r.skip_value()
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 127 != 127:
+        raise r.refuse("missing_field")
+    _size = len(v.recipe.encode("utf-8", "surrogatepass"))
+    if _size < 1 or _size > 128: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.recipe): raise r.refuse("bad_value")
+    _size = len(v.title.encode("utf-8", "surrogatepass"))
+    if _size < 1 or _size > 64: raise r.refuse("bad_value")
+    if v.need_bytes < 0 or v.need_bytes > 9223372036854775807: raise r.refuse("bad_value")
+    if v.download_bytes < 0 or v.download_bytes > 9223372036854775807: raise r.refuse("bad_value")
+    if v.estimate_seconds is not None:
+        if v.estimate_seconds < 1 or v.estimate_seconds > 9223372036854775807: raise r.refuse("bad_value")
+    v.fit = _open_enum(Fit, v.fit)
+    try:
+        v.availability = Availability(v.availability)
+    except ValueError:
+        raise r.refuse("bad_enum") from None
+    return v
+
+
+def _read_recipe_fit_result(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = RecipeFitResult()
+    seen = 0
+    r.ws()
+    unknown_keys = set()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "outcome":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.outcome = r.string()
+            elif key == "catalog_version":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.catalog_version = r.string()
+            elif key == "pool_bytes":
+                if seen & 4:
+                    raise r.refuse("duplicate_field")
+                seen |= 4
+                v.pool_bytes = r.integer(-9223372036854775808, 9223372036854775807)
+            elif key == "recipes":
+                if seen & 8:
+                    raise r.refuse("duplicate_field")
+                seen |= 8
+                v.recipes = _read_list(r, _read_recipe_fit)
+            elif key == "pick":
+                if seen & 16:
+                    raise r.refuse("duplicate_field")
+                seen |= 16
+                v.pick = r.integer(-9223372036854775808, 9223372036854775807)
+            else:
+                if key in unknown_keys:
+                    raise r.refuse("duplicate_key")
+                unknown_keys.add(key)
+                r.skip_value()
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 15 != 15:
+        raise r.refuse("missing_field")
+    _size = len(v.catalog_version.encode("utf-8", "surrogatepass"))
+    if _size > 32: raise r.refuse("bad_value")
+    _size = len(v.recipes)
     if _size > 64: raise r.refuse("bad_value")
     try:
         v.outcome = FitOutcome(v.outcome)
@@ -1491,6 +2097,67 @@ def _read_oa_model_catalog_fit_arguments(r):
     return v
 
 
+def _read_oa_model_catalog_fit_recipes_arguments(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _ModelCatalogFitRecipesArguments()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "use":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.use = r.string()
+            elif key == "width":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.width = r.integer(-9223372036854775808, 9223372036854775807)
+            elif key == "height":
+                if seen & 4:
+                    raise r.refuse("duplicate_field")
+                seen |= 4
+                v.height = r.integer(-9223372036854775808, 9223372036854775807)
+            elif key == "frames":
+                if seen & 8:
+                    raise r.refuse("duplicate_field")
+                seen |= 8
+                v.frames = r.integer(-9223372036854775808, 9223372036854775807)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 15 != 15:
+        raise r.refuse("missing_field")
+    if v.width < 0 or v.width > 16384: raise r.refuse("bad_value")
+    if v.height < 0 or v.height > 16384: raise r.refuse("bad_value")
+    if v.frames < 0 or v.frames > 1000000: raise r.refuse("bad_value")
+    try:
+        v.use = CatalogUse(v.use)
+    except ValueError:
+        raise r.refuse("bad_enum") from None
+    return v
+
+
 def _read_oa_service_frame(r):
     if r.at() != _LBRACE:
         raise r.refuse("wrong_type")
@@ -1530,6 +2197,11 @@ def _read_oa_service_frame(r):
                     raise r.refuse("duplicate_field")
                 seen |= 8
                 v.arguments = r.raw_value()
+            elif key == "timeout_ms":
+                if seen & 16:
+                    raise r.refuse("duplicate_field")
+                seen |= 16
+                v.timeout_ms = r.integer(-9223372036854775808, 9223372036854775807)
             else:
                 raise r.refuse("unknown_field")
             r.ws()
@@ -1765,6 +2437,45 @@ def _read_oa_model_catalog_fit_result(r):
     return v
 
 
+def _read_oa_model_catalog_fit_recipes_result(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _ModelCatalogFitRecipesResult()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "value":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.value = _read_recipe_fit_result(r)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    return v
+
+
 def decode(data):
     r = _Reader(bytes(data))
     r.ws()
@@ -1779,8 +2490,11 @@ _JSON_RECORDS = {
     Ref: (_write_ref, _read_ref),
     LookupResult: (_write_lookup_result, _read_lookup_result),
     ManifestResult: (_write_manifest_result, _read_manifest_result),
+    Representation: (_write_representation, _read_representation),
     FitEntry: (_write_fit_entry, _read_fit_entry),
     FitResult: (_write_fit_result, _read_fit_result),
+    RecipeFit: (_write_recipe_fit, _read_recipe_fit),
+    RecipeFitResult: (_write_recipe_fit_result, _read_recipe_fit_result),
 }
 
 
@@ -1848,11 +2562,30 @@ def _service_encode(encoder, value, depth):
     return bytes(out)
 
 
-def _service_request(service, method, arguments):
-    v = _ServiceFrame(version=1, service=service, method=method, arguments=arguments)
+def _service_payload(frame):
+    value = _service_decode(_read_oa_service_frame, frame)
+    if value.version != 1:
+        raise DispatchError("unknown_version")
+    return value
+
+
+def _service_request(service, method, arguments, timeout_ms=None):
+    v = _ServiceFrame(version=1, service=service, method=method, arguments=arguments, timeout_ms=timeout_ms)
     frame = _service_encode(_write_oa_service_frame, v, 0)
     _service_decode(_read_oa_service_frame, frame)
     return frame
+
+
+def _service_exchange(transport, service, method, arguments):
+    frame = _service_request(service, method, arguments)
+    exchange = getattr(transport, "_exchange_frame_timed", None)
+    if exchange is None:
+        return transport.exchange_frame(frame)
+    timed = _service_request(service, method, arguments, timeout_ms=0)
+    # The encoder writes timeout_ms last. Split its known final zero only.
+    if not timed.endswith(b'"timeout_ms": 0\n}'):
+        raise Refusal("missing_field", 0)
+    return exchange(frame, timed[:-3], timed[-2:])
 
 
 def _service_check(kind, value, depth=0):
@@ -1934,21 +2667,200 @@ def _service_response(frame, service, method):
         raise ServiceError(error.code, error.message)
     return reply.payload
 
+
+import contextvars as _contextvars
+
+
+class CallContext:
+    """The context a handler call runs under (abstraction-ipc IPC-A1, IPC-D5).
+
+    deadline is a time.monotonic() value, the caller's remaining time the frame
+    carried as timeout_ms, or None when it carried none. closed is a
+    threading.Event the receiver sets when the caller's connection closes."""
+
+    def __init__(self, deadline=None, closed=None):
+        import threading
+        self.deadline = deadline
+        self.closed = closed if closed is not None else threading.Event()
+
+    def remaining(self):
+        """Seconds until the deadline, never below zero, or None without one."""
+        if self.deadline is None:
+            return None
+        import time
+        return max(0.0, self.deadline - time.monotonic())
+
+    def done(self):
+        """Whether the caller's deadline passed or its connection closed."""
+        left = self.remaining()
+        return self.closed.is_set() or (left is not None and left <= 0)
+
+    def wait(self, timeout=None):
+        """Blocks until done() or timeout seconds pass, and answers done()."""
+        import threading
+        left = self.remaining()
+        if left is not None and (timeout is None or left < timeout):
+            timeout = left
+        if timeout is not None:
+            timeout = min(timeout, threading.TIMEOUT_MAX)
+        self.closed.wait(timeout)
+        return self.done()
+
+
+_CALL = _contextvars.ContextVar("call")
+
+
+def call_context():
+    """The CallContext of the handler call running now; outside one, a context
+    with no deadline that never closes."""
+    return _CALL.get(None) or CallContext()
+
+
+def _call_context(request, closed):
+    # A timeout_ms above 100 years reads as absent (abstraction-ipc IPC-A1).
+    deadline = None
+    if request.timeout_ms is not None and request.timeout_ms <= 100 * 365 * 24 * 3600 * 1000:
+        import time
+        deadline = time.monotonic() + max(0, request.timeout_ms) / 1000.0
+    return CallContext(deadline, closed)
+
+
+def _service_reply(request, payload, error=None):
+    # The reply to request: payload on success, else error's code. Even an
+    # error's diagnostic is validated before it reaches the wire.
+    reply = _ServiceReply(version=1, service=request.service, method=request.method,
+                          ok=error is None, payload=payload)
+    if error is not None:
+        if isinstance(error, ServiceError):
+            if error.code:
+                failure = _ServiceError(code=error.code, message=error.message or "")
+            else:
+                failure = _ServiceError(code="internal", message="handler failed")
+        elif isinstance(error, Refusal):
+            failure = _ServiceError(code=error.word)
+        else:
+            failure = _ServiceError(code=error.code)
+        reply.payload = _service_encode(_write_oa_service_error, failure, 1)
+    frame = _service_encode(_write_oa_service_reply, reply, 0)
+    _service_decode(_read_oa_service_reply, frame)
+    return frame
+
+
+def _service_result(cls, writer, reader, kind, result):
+    # A handler's result as the reply payload; a result the contract refuses
+    # reads invalid_result.
+    try:
+        if kind is None:
+            value = cls()
+        else:
+            _service_check(kind, result)
+            value = cls(value=result)
+        payload = _service_encode(writer, value, 1)
+        _service_decode(reader, payload, 1)
+    except Exception:
+        raise ServiceError("invalid_result", "") from None
+    return payload
+
+
+def _handler_failed(service, method):
+    # The reply stays internal; the exception goes to standard error,
+    # which the runtime keeps as the process log.
+    import sys
+    import traceback
+    try:
+        sys.stderr.write("%s %s: handler failed\n%s" % (service, method, traceback.format_exc()))
+    except Exception:
+        pass
+
+
+def _describe_endpoint(request, program, version, services):
+    if request.method != "Describe":
+        return _service_reply(request, "", DispatchError("unknown_method"))
+    arguments = request.arguments.encode("utf-8") if isinstance(request.arguments, str) else bytes(request.arguments)
+    inner = arguments.strip(bytes(_WS))
+    if inner[:1] != b"{" or inner[-1:] != b"}" or inner[1:-1].strip(bytes(_WS)):
+        return _service_reply(request, "", Refusal("unknown_field", 0))
+    out = bytearray(b'{"value":{"outcome":"described","program":')
+    _esc(out, program)
+    out += b',"version":'
+    _esc(out, version)
+    out += b',"services":['
+    for i, service in enumerate(services):
+        contract, ready, why = service.describe_service()
+        guarantees, capabilities = service.describe_service_metadata()
+        if i:
+            out += b","
+        out += b'{"contract":'
+        _esc(out, contract)
+        out += b',"readiness":"ready","why":' if ready else b',"readiness":"not_ready","why":'
+        _esc(out, "" if ready else why)
+        out += b',"guarantees":['
+        for j, guarantee in enumerate(guarantees or []):
+            if j:
+                out += b","
+            _esc(out, guarantee)
+        out += b'],"capabilities":{'
+        for j, key in enumerate(sorted(capabilities or {}, key=lambda k: k.encode("utf-8"))):
+            if j:
+                out += b","
+            _esc(out, key)
+            out += b":"
+            _esc(out, capabilities[key])
+        out += b"}}"
+    out += b"]}}"
+    return _service_reply(request, bytes(out))
+
+
+def serve_endpoint(frame, program, version, *services, closed=None):
+    """Answer one request-response frame for an endpoint hosting services,
+    each a generated dispatcher of any package. An abstraction.facade/endpoint@1
+    Describe frame lists them in the order given, with program and version as
+    the provider's own display name and version, never authority. Any other
+    frame goes to the dispatcher of the service it names; a frame naming none
+    reads unknown_service, and a service that takes only one-way frames reads
+    wrong_mode. A malformed envelope raises Refusal or DispatchError. closed,
+    a threading.Event the receiver sets when the caller's connection closes,
+    reaches each dispatcher that takes it (CallContext)."""
+    request = _service_payload(frame)
+    if request.service == "abstraction.facade/endpoint@1":
+        return _describe_endpoint(request, program, version, services)
+    for service in services:
+        if service.service_contract() != request.service:
+            continue
+        exchange = getattr(service, "exchange_frame", None)
+        if exchange is None:
+            return _service_reply(request, "", DispatchError("wrong_mode"))
+        if closed is not None:
+            import inspect
+            try:
+                takes = "closed" in inspect.signature(exchange).parameters
+            except (TypeError, ValueError):
+                takes = False
+            if takes:
+                return exchange(frame, closed=closed)
+        return exchange(frame)
+    return _service_reply(request, "", DispatchError("unknown_service"))
+
 _SERVICE_RECORDS = {
     "Ref": (Ref, [("registry", "string", "never"), ("repo", "string", "never"), ("revision", "string", "never"), ("quant", "string", "never"), ("file", "string", "never"), ("credential", "string", "zero"), ]),
     "LookupResult": (LookupResult, [("outcome", "enum", "never"), ("request", "OAImported0", "absent"), ]),
     "ManifestResult": (ManifestResult, [("outcome", "enum", "never"), ("manifest", "OAImported1", "absent"), ("resolved_revision", "string", "never"), ]),
-    "FitEntry": (FitEntry, [("title", "string", "never"), ("family", "string", "never"), ("fit", "enum", "never"), ("availability", "enum", "never"), ("machine", "string", "never"), ("download_bytes", "i64", "never"), ("need_bytes", "i64", "never"), ("context", "i64", "never"), ("license", "string", "never"), ("source", "Ref", "never"), ("digest", "string", "never"), ]),
-    "FitResult": (FitResult, [("outcome", "enum", "never"), ("catalog_version", "string", "never"), ("pool_bytes", "i64", "never"), ("entries", "list<FitEntry>", "never"), ]),
+    "Representation": (Representation, [("kind", "enum", "never"), ("digest", "string", "never"), ("size", "i64", "never"), ("entry", "string", "zero"), ("encodings", "list<string>", "zero"), ]),
+    "FitEntry": (FitEntry, [("title", "string", "never"), ("family", "string", "never"), ("fit", "enum", "never"), ("availability", "enum", "never"), ("machine", "string", "never"), ("download_bytes", "i64", "never"), ("need_bytes", "i64", "never"), ("context", "i64", "never"), ("license", "string", "never"), ("source", "Ref", "never"), ("digest", "string", "never"), ("representations", "list<Representation>", "zero"), ]),
+    "FitResult": (FitResult, [("outcome", "enum", "never"), ("catalog_version", "string", "never"), ("pool_bytes", "i64", "never"), ("entries", "list<FitEntry>", "never"), ("pick", "i64", "absent"), ("smallest", "i64", "absent"), ]),
+    "RecipeFit": (RecipeFit, [("recipe", "string", "never"), ("title", "string", "never"), ("fit", "enum", "never"), ("availability", "enum", "never"), ("need_bytes", "i64", "never"), ("download_bytes", "i64", "never"), ("complete", "bool", "never"), ("estimate_seconds", "i64", "absent"), ]),
+    "RecipeFitResult": (RecipeFitResult, [("outcome", "enum", "never"), ("catalog_version", "string", "never"), ("pool_bytes", "i64", "never"), ("recipes", "list<RecipeFit>", "never"), ("pick", "i64", "absent"), ]),
     "OAModelResolverResolveArguments": (_ModelResolverResolveArguments, [("ref", "Ref", "never"), ]),
     "OAModelManifestResolveArguments": (_ModelManifestResolveArguments, [("ref", "Ref", "never"), ]),
     "OAModelCatalogFitArguments": (_ModelCatalogFitArguments, [("use", "enum", "never"), ]),
-    "OAServiceFrame": (_ServiceFrame, [("version", "i32", "never"), ("service", "string", "never"), ("method", "string", "never"), ("arguments", "json", "never"), ]),
+    "OAModelCatalogFitRecipesArguments": (_ModelCatalogFitRecipesArguments, [("use", "enum", "never"), ("width", "i64", "never"), ("height", "i64", "never"), ("frames", "i64", "never"), ]),
+    "OAServiceFrame": (_ServiceFrame, [("version", "i32", "never"), ("service", "string", "never"), ("method", "string", "never"), ("arguments", "json", "never"), ("timeout_ms", "i64", "absent"), ]),
     "OAServiceReply": (_ServiceReply, [("version", "i32", "never"), ("service", "string", "never"), ("method", "string", "never"), ("ok", "bool", "never"), ("payload", "json", "never"), ]),
     "OAServiceError": (_ServiceError, [("code", "string", "never"), ("message", "string", "never"), ]),
     "OAModelResolverResolveResult": (_ModelResolverResolveResult, [("value", "LookupResult", "never"), ]),
     "OAModelManifestResolveResult": (_ModelManifestResolveResult, [("value", "ManifestResult", "never"), ]),
     "OAModelCatalogFitResult": (_ModelCatalogFitResult, [("value", "FitResult", "never"), ]),
+    "OAModelCatalogFitRecipesResult": (_ModelCatalogFitRecipesResult, [("value", "RecipeFitResult", "never"), ]),
 }
 
 
@@ -1977,12 +2889,85 @@ class ModelResolverClient(ModelResolver):
         _args.ref = ref
         _arguments = _service_encode(_write_oa_model_resolver_resolve_arguments, _args, 1)
         _service_decode(_read_oa_model_resolver_resolve_arguments, _arguments, 1)
-        _request = _service_request("abstraction.model/resolver@1", "Resolve", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.model/resolver@1", "Resolve")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.model/resolver@1", "Resolve", _arguments), "abstraction.model/resolver@1", "Resolve")
         _result = _service_decode(_read_oa_model_resolver_resolve_result, _payload, 1)
         if (_result.value.outcome == "resolved") != (_result.value.request is not None):
             raise ServiceError("invalid_result", "")
         return _result.value
+
+
+class ModelResolverDispatcher:
+    """Answers abstraction.model/resolver@1 frames with handler, an object with ModelResolver's methods.
+
+    Every argument is decoded and validated before the handler is called.
+    A handler's ServiceError becomes the reply's code and message; any other
+    exception reads internal and is written to standard error, and a
+    result the contract refuses reads invalid_result. A handler method
+    ready() returning (bool, str), and describe_metadata() returning
+    (guarantees, capabilities), feed endpoint@1 Describe.
+    """
+
+    def __init__(self, handler):
+        self.handler = handler
+
+    def service_contract(self):
+        """The wire name serve_endpoint routes this dispatcher's frames by."""
+        return "abstraction.model/resolver@1"
+
+    def describe_service(self):
+        """(contract, ready, why) as abstraction.facade/endpoint@1 Describe lists it."""
+        ready = getattr(self.handler, "ready", None)
+        if ready is None:
+            return "abstraction.model/resolver@1", True, ""
+        ok, why = ready()
+        return "abstraction.model/resolver@1", bool(ok), "" if ok else why
+
+    def describe_service_metadata(self):
+        """The handler's optional (guarantees, capabilities) display facts."""
+        metadata = getattr(self.handler, "describe_metadata", None)
+        return metadata() if metadata is not None else ([], {})
+
+    def write_frame(self, frame):
+        request = _service_payload(frame)
+        if request.service != "abstraction.model/resolver@1":
+            raise DispatchError("unknown_service")
+        if request.method == "Resolve":
+            raise DispatchError("wrong_mode")
+        raise DispatchError("unknown_method")
+
+    def exchange_frame(self, frame, closed=None):
+        """Answers frame. closed, a threading.Event the receiver sets when the
+        caller's connection closes, and the frame's timeout_ms make the
+        CallContext the handler reads through call_context()."""
+        request = _service_payload(frame)
+        if request.service == "abstraction.facade/endpoint@1":
+            return _describe_endpoint(request, "", "", (self,))
+        if request.service != "abstraction.model/resolver@1":
+            return _service_reply(request, "", DispatchError("unknown_service"))
+        token = _CALL.set(_call_context(request, closed))
+        try:
+            if request.method == "Resolve":
+                args = _service_decode(_read_oa_model_resolver_resolve_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_resolve(args))
+            raise DispatchError("unknown_method")
+        except (ServiceError, DispatchError, Refusal) as error:
+            failure = error
+        finally:
+            _CALL.reset(token)
+        return _service_reply(request, "", failure)
+
+    def _invoke_resolve(self, args):
+        try:
+            result = self.handler.resolve(args.ref)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.model/resolver@1", "Resolve")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_ModelResolverResolveResult, _write_oa_model_resolver_resolve_result, _read_oa_model_resolver_resolve_result, "LookupResult", result)
+        if (result.outcome == "resolved") != (result.request is not None):
+            raise ServiceError("invalid_result", "")
+        return payload
 
 
 class ModelManifest:
@@ -2018,12 +3003,85 @@ class ModelManifestClient(ModelManifest):
         _args.ref = ref
         _arguments = _service_encode(_write_oa_model_manifest_resolve_arguments, _args, 1)
         _service_decode(_read_oa_model_manifest_resolve_arguments, _arguments, 1)
-        _request = _service_request("abstraction.model/manifest@1", "Resolve", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.model/manifest@1", "Resolve")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.model/manifest@1", "Resolve", _arguments), "abstraction.model/manifest@1", "Resolve")
         _result = _service_decode(_read_oa_model_manifest_resolve_result, _payload, 1)
         if (_result.value.outcome == "resolved") != (_result.value.manifest is not None):
             raise ServiceError("invalid_result", "")
         return _result.value
+
+
+class ModelManifestDispatcher:
+    """Answers abstraction.model/manifest@1 frames with handler, an object with ModelManifest's methods.
+
+    Every argument is decoded and validated before the handler is called.
+    A handler's ServiceError becomes the reply's code and message; any other
+    exception reads internal and is written to standard error, and a
+    result the contract refuses reads invalid_result. A handler method
+    ready() returning (bool, str), and describe_metadata() returning
+    (guarantees, capabilities), feed endpoint@1 Describe.
+    """
+
+    def __init__(self, handler):
+        self.handler = handler
+
+    def service_contract(self):
+        """The wire name serve_endpoint routes this dispatcher's frames by."""
+        return "abstraction.model/manifest@1"
+
+    def describe_service(self):
+        """(contract, ready, why) as abstraction.facade/endpoint@1 Describe lists it."""
+        ready = getattr(self.handler, "ready", None)
+        if ready is None:
+            return "abstraction.model/manifest@1", True, ""
+        ok, why = ready()
+        return "abstraction.model/manifest@1", bool(ok), "" if ok else why
+
+    def describe_service_metadata(self):
+        """The handler's optional (guarantees, capabilities) display facts."""
+        metadata = getattr(self.handler, "describe_metadata", None)
+        return metadata() if metadata is not None else ([], {})
+
+    def write_frame(self, frame):
+        request = _service_payload(frame)
+        if request.service != "abstraction.model/manifest@1":
+            raise DispatchError("unknown_service")
+        if request.method == "Resolve":
+            raise DispatchError("wrong_mode")
+        raise DispatchError("unknown_method")
+
+    def exchange_frame(self, frame, closed=None):
+        """Answers frame. closed, a threading.Event the receiver sets when the
+        caller's connection closes, and the frame's timeout_ms make the
+        CallContext the handler reads through call_context()."""
+        request = _service_payload(frame)
+        if request.service == "abstraction.facade/endpoint@1":
+            return _describe_endpoint(request, "", "", (self,))
+        if request.service != "abstraction.model/manifest@1":
+            return _service_reply(request, "", DispatchError("unknown_service"))
+        token = _CALL.set(_call_context(request, closed))
+        try:
+            if request.method == "Resolve":
+                args = _service_decode(_read_oa_model_manifest_resolve_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_resolve(args))
+            raise DispatchError("unknown_method")
+        except (ServiceError, DispatchError, Refusal) as error:
+            failure = error
+        finally:
+            _CALL.reset(token)
+        return _service_reply(request, "", failure)
+
+    def _invoke_resolve(self, args):
+        try:
+            result = self.handler.resolve(args.ref)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.model/manifest@1", "Resolve")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_ModelManifestResolveResult, _write_oa_model_manifest_resolve_result, _read_oa_model_manifest_resolve_result, "ManifestResult", result)
+        if (result.outcome == "resolved") != (result.manifest is not None):
+            raise ServiceError("invalid_result", "")
+        return payload
 
 
 class ModelCatalog:
@@ -2041,6 +3099,15 @@ class ModelCatalog:
         changes nothing."""
         raise NotImplementedError
 
+    def fit_recipes(self, use: CatalogUse | None, width: int, height: int, frames: int) -> RecipeFitResult:
+        """Rank the catalogue's whole-task recipes for use against this machine, as
+        Fit ranks single-file entries. width, height and frames describe the
+        task and select a measured preset; zero asks for no estimate. Reads
+        abstraction.resource/table@1, abstraction.router/router@1 Offer and
+        abstraction.storage/inventory@1 Find. Reads no weight file, submits no
+        job and changes nothing."""
+        raise NotImplementedError
+
 
 class ModelCatalogClient(ModelCatalog):
     """Calls abstraction.model/catalog@1 through a transport that exchanges frames."""
@@ -2054,10 +3121,113 @@ class ModelCatalogClient(ModelCatalog):
         _args.use = use
         _arguments = _service_encode(_write_oa_model_catalog_fit_arguments, _args, 1)
         _service_decode(_read_oa_model_catalog_fit_arguments, _arguments, 1)
-        _request = _service_request("abstraction.model/catalog@1", "Fit", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.model/catalog@1", "Fit")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.model/catalog@1", "Fit", _arguments), "abstraction.model/catalog@1", "Fit")
         _result = _service_decode(_read_oa_model_catalog_fit_result, _payload, 1)
         return _result.value
+
+    def fit_recipes(self, use: CatalogUse | None, width: int, height: int, frames: int) -> RecipeFitResult:
+        _service_check("enum", use)
+        _service_check("i64", width)
+        _service_check("i64", height)
+        _service_check("i64", frames)
+        _args = _ModelCatalogFitRecipesArguments()
+        _args.use = use
+        _args.width = width
+        _args.height = height
+        _args.frames = frames
+        _arguments = _service_encode(_write_oa_model_catalog_fit_recipes_arguments, _args, 1)
+        _service_decode(_read_oa_model_catalog_fit_recipes_arguments, _arguments, 1)
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.model/catalog@1", "FitRecipes", _arguments), "abstraction.model/catalog@1", "FitRecipes")
+        _result = _service_decode(_read_oa_model_catalog_fit_recipes_result, _payload, 1)
+        return _result.value
+
+
+class ModelCatalogDispatcher:
+    """Answers abstraction.model/catalog@1 frames with handler, an object with ModelCatalog's methods.
+
+    Every argument is decoded and validated before the handler is called.
+    A handler's ServiceError becomes the reply's code and message; any other
+    exception reads internal and is written to standard error, and a
+    result the contract refuses reads invalid_result. A handler method
+    ready() returning (bool, str), and describe_metadata() returning
+    (guarantees, capabilities), feed endpoint@1 Describe.
+    """
+
+    def __init__(self, handler):
+        self.handler = handler
+
+    def service_contract(self):
+        """The wire name serve_endpoint routes this dispatcher's frames by."""
+        return "abstraction.model/catalog@1"
+
+    def describe_service(self):
+        """(contract, ready, why) as abstraction.facade/endpoint@1 Describe lists it."""
+        ready = getattr(self.handler, "ready", None)
+        if ready is None:
+            return "abstraction.model/catalog@1", True, ""
+        ok, why = ready()
+        return "abstraction.model/catalog@1", bool(ok), "" if ok else why
+
+    def describe_service_metadata(self):
+        """The handler's optional (guarantees, capabilities) display facts."""
+        metadata = getattr(self.handler, "describe_metadata", None)
+        return metadata() if metadata is not None else ([], {})
+
+    def write_frame(self, frame):
+        request = _service_payload(frame)
+        if request.service != "abstraction.model/catalog@1":
+            raise DispatchError("unknown_service")
+        if request.method == "Fit":
+            raise DispatchError("wrong_mode")
+        if request.method == "FitRecipes":
+            raise DispatchError("wrong_mode")
+        raise DispatchError("unknown_method")
+
+    def exchange_frame(self, frame, closed=None):
+        """Answers frame. closed, a threading.Event the receiver sets when the
+        caller's connection closes, and the frame's timeout_ms make the
+        CallContext the handler reads through call_context()."""
+        request = _service_payload(frame)
+        if request.service == "abstraction.facade/endpoint@1":
+            return _describe_endpoint(request, "", "", (self,))
+        if request.service != "abstraction.model/catalog@1":
+            return _service_reply(request, "", DispatchError("unknown_service"))
+        token = _CALL.set(_call_context(request, closed))
+        try:
+            if request.method == "Fit":
+                args = _service_decode(_read_oa_model_catalog_fit_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_fit(args))
+            if request.method == "FitRecipes":
+                args = _service_decode(_read_oa_model_catalog_fit_recipes_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_fit_recipes(args))
+            raise DispatchError("unknown_method")
+        except (ServiceError, DispatchError, Refusal) as error:
+            failure = error
+        finally:
+            _CALL.reset(token)
+        return _service_reply(request, "", failure)
+
+    def _invoke_fit(self, args):
+        try:
+            result = self.handler.fit(args.use)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.model/catalog@1", "Fit")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_ModelCatalogFitResult, _write_oa_model_catalog_fit_result, _read_oa_model_catalog_fit_result, "FitResult", result)
+        return payload
+
+    def _invoke_fit_recipes(self, args):
+        try:
+            result = self.handler.fit_recipes(args.use, args.width, args.height, args.frames)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.model/catalog@1", "FitRecipes")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_ModelCatalogFitRecipesResult, _write_oa_model_catalog_fit_recipes_result, _read_oa_model_catalog_fit_recipes_result, "RecipeFitResult", result)
+        return payload
 
 
 def _write_oa_imported0(out, v, depth):
@@ -2118,8 +3288,11 @@ _NAMED_RECORDS = {
     "Ref": (Ref, [("registry", "string", "never"), ("repo", "string", "never"), ("revision", "string", "never"), ("quant", "string", "never"), ("file", "string", "never"), ("credential", "string", "zero"), ]),
     "LookupResult": (LookupResult, [("outcome", "enum", "never"), ("request", "OAImported0", "absent"), ]),
     "ManifestResult": (ManifestResult, [("outcome", "enum", "never"), ("manifest", "OAImported1", "absent"), ("resolved_revision", "string", "never"), ]),
-    "FitEntry": (FitEntry, [("title", "string", "never"), ("family", "string", "never"), ("fit", "enum", "never"), ("availability", "enum", "never"), ("machine", "string", "never"), ("download_bytes", "i64", "never"), ("need_bytes", "i64", "never"), ("context", "i64", "never"), ("license", "string", "never"), ("source", "Ref", "never"), ("digest", "string", "never"), ]),
-    "FitResult": (FitResult, [("outcome", "enum", "never"), ("catalog_version", "string", "never"), ("pool_bytes", "i64", "never"), ("entries", "list<FitEntry>", "never"), ]),
+    "Representation": (Representation, [("kind", "enum", "never"), ("digest", "string", "never"), ("size", "i64", "never"), ("entry", "string", "zero"), ("encodings", "list<string>", "zero"), ]),
+    "FitEntry": (FitEntry, [("title", "string", "never"), ("family", "string", "never"), ("fit", "enum", "never"), ("availability", "enum", "never"), ("machine", "string", "never"), ("download_bytes", "i64", "never"), ("need_bytes", "i64", "never"), ("context", "i64", "never"), ("license", "string", "never"), ("source", "Ref", "never"), ("digest", "string", "never"), ("representations", "list<Representation>", "zero"), ]),
+    "FitResult": (FitResult, [("outcome", "enum", "never"), ("catalog_version", "string", "never"), ("pool_bytes", "i64", "never"), ("entries", "list<FitEntry>", "never"), ("pick", "i64", "absent"), ("smallest", "i64", "absent"), ]),
+    "RecipeFit": (RecipeFit, [("recipe", "string", "never"), ("title", "string", "never"), ("fit", "enum", "never"), ("availability", "enum", "never"), ("need_bytes", "i64", "never"), ("download_bytes", "i64", "never"), ("complete", "bool", "never"), ("estimate_seconds", "i64", "absent"), ]),
+    "RecipeFitResult": (RecipeFitResult, [("outcome", "enum", "never"), ("catalog_version", "string", "never"), ("pool_bytes", "i64", "never"), ("recipes", "list<RecipeFit>", "never"), ("pick", "i64", "absent"), ]),
 }
 
 
@@ -2186,12 +3359,24 @@ def _check_manifest_result(v, depth=0, limit=_DEPTH_LIMIT):
     _named_check("ManifestResult", v, depth, min(limit, _DEPTH_LIMIT))
 
 
+def _check_representation(v, depth=0, limit=_DEPTH_LIMIT):
+    _named_check("Representation", v, depth, min(limit, _DEPTH_LIMIT))
+
+
 def _check_fit_entry(v, depth=0, limit=_DEPTH_LIMIT):
     _named_check("FitEntry", v, depth, min(limit, _DEPTH_LIMIT))
 
 
 def _check_fit_result(v, depth=0, limit=_DEPTH_LIMIT):
     _named_check("FitResult", v, depth, min(limit, _DEPTH_LIMIT))
+
+
+def _check_recipe_fit(v, depth=0, limit=_DEPTH_LIMIT):
+    _named_check("RecipeFit", v, depth, min(limit, _DEPTH_LIMIT))
+
+
+def _check_recipe_fit_result(v, depth=0, limit=_DEPTH_LIMIT):
+    _named_check("RecipeFitResult", v, depth, min(limit, _DEPTH_LIMIT))
 
 
 def _decode_ref_at(data, depth, limit):
@@ -2299,6 +3484,41 @@ def decode_manifest_result(data):
     return v
 
 
+def _decode_representation_at(data, depth, limit):
+    r = _Reader(bytes(data))
+    if depth < 0 or limit < 1:
+        raise r.refuse("depth_exceeded")
+    r.depth = depth
+    r.limit = min(limit, _DEPTH_LIMIT)
+    r.ws()
+    v = _read_representation(r)
+    return v, r.pos
+
+
+def _encode_representation_at(v, depth):
+    if depth < 0 or depth >= _DEPTH_LIMIT:
+        raise _Reader(b"").refuse("depth_exceeded")
+    _check_representation(v, depth, _DEPTH_LIMIT)
+    out = bytearray()
+    _write_representation(out, v, depth)
+    _decode_representation_at(out, depth, _DEPTH_LIMIT)
+    return bytes(out)
+
+
+def encode_representation(v):
+    return _encode_representation_at(v, 0) + "\n".encode()
+
+
+def decode_representation(data):
+    v, n = _decode_representation_at(data, 0, _DEPTH_LIMIT)
+    r = _Reader(bytes(data))
+    r.pos = n
+    r.ws()
+    if r.pos != len(r.buf):
+        raise r.refuse("trailing_bytes")
+    return v
+
+
 def _decode_fit_entry_at(data, depth, limit):
     r = _Reader(bytes(data))
     if depth < 0 or limit < 1:
@@ -2361,6 +3581,76 @@ def encode_fit_result(v):
 
 def decode_fit_result(data):
     v, n = _decode_fit_result_at(data, 0, _DEPTH_LIMIT)
+    r = _Reader(bytes(data))
+    r.pos = n
+    r.ws()
+    if r.pos != len(r.buf):
+        raise r.refuse("trailing_bytes")
+    return v
+
+
+def _decode_recipe_fit_at(data, depth, limit):
+    r = _Reader(bytes(data))
+    if depth < 0 or limit < 1:
+        raise r.refuse("depth_exceeded")
+    r.depth = depth
+    r.limit = min(limit, _DEPTH_LIMIT)
+    r.ws()
+    v = _read_recipe_fit(r)
+    return v, r.pos
+
+
+def _encode_recipe_fit_at(v, depth):
+    if depth < 0 or depth >= _DEPTH_LIMIT:
+        raise _Reader(b"").refuse("depth_exceeded")
+    _check_recipe_fit(v, depth, _DEPTH_LIMIT)
+    out = bytearray()
+    _write_recipe_fit(out, v, depth)
+    _decode_recipe_fit_at(out, depth, _DEPTH_LIMIT)
+    return bytes(out)
+
+
+def encode_recipe_fit(v):
+    return _encode_recipe_fit_at(v, 0) + "\n".encode()
+
+
+def decode_recipe_fit(data):
+    v, n = _decode_recipe_fit_at(data, 0, _DEPTH_LIMIT)
+    r = _Reader(bytes(data))
+    r.pos = n
+    r.ws()
+    if r.pos != len(r.buf):
+        raise r.refuse("trailing_bytes")
+    return v
+
+
+def _decode_recipe_fit_result_at(data, depth, limit):
+    r = _Reader(bytes(data))
+    if depth < 0 or limit < 1:
+        raise r.refuse("depth_exceeded")
+    r.depth = depth
+    r.limit = min(limit, _DEPTH_LIMIT)
+    r.ws()
+    v = _read_recipe_fit_result(r)
+    return v, r.pos
+
+
+def _encode_recipe_fit_result_at(v, depth):
+    if depth < 0 or depth >= _DEPTH_LIMIT:
+        raise _Reader(b"").refuse("depth_exceeded")
+    _check_recipe_fit_result(v, depth, _DEPTH_LIMIT)
+    out = bytearray()
+    _write_recipe_fit_result(out, v, depth)
+    _decode_recipe_fit_result_at(out, depth, _DEPTH_LIMIT)
+    return bytes(out)
+
+
+def encode_recipe_fit_result(v):
+    return _encode_recipe_fit_result_at(v, 0) + "\n".encode()
+
+
+def decode_recipe_fit_result(data):
+    v, n = _decode_recipe_fit_result_at(data, 0, _DEPTH_LIMIT)
     r = _Reader(bytes(data))
     r.pos = n
     r.ws()

@@ -125,5 +125,5 @@ func credentialHost(t *testing.T, reg *model.Registry, apply CredentialApplier) 
 			t.Error(e)
 		}
 	})
-	return h, client.New(endpoint)
+	return h, client.NewWithTransport(listen.FrameClient{Endpoint: endpoint})
 }

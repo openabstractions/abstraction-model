@@ -4,6 +4,8 @@
 #include <abstraction/storage/content/rec.h>
 #pragma once
 
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -12,6 +14,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace abstraction { namespace ipc { namespace detail { struct GeneratedFrameCall; } } }
 
 namespace abstraction::model::api {
 
@@ -216,13 +220,18 @@ inline constexpr bool operator!=(std::string_view name, FitOutcome value) { retu
 
 inline const std::vector<std::string> kFitOutcomeNames = {"fitted", "invalid", "unavailable", "forbidden"};
 
-inline const std::vector<std::string> kServiceErrorCodeNames = {"handler_error", "invalid_result", "unknown_version", "unknown_service", "unknown_method", "wrong_mode"};
+inline const std::vector<std::string> kRepresentationKindNames = {"plain", "oa-archive"};
+inline constexpr std::string_view kRepresentationKindPlain = "plain";
+inline constexpr std::string_view kRepresentationKindOaArchive = "oa-archive";
+
+inline const std::vector<std::string> kServiceErrorCodeNames = {"handler_error", "invalid_result", "unknown_version", "unknown_service", "unknown_method", "wrong_mode", "internal"};
 inline constexpr std::string_view kServiceErrorCodeHandlerError = "handler_error";
 inline constexpr std::string_view kServiceErrorCodeInvalidResult = "invalid_result";
 inline constexpr std::string_view kServiceErrorCodeUnknownVersion = "unknown_version";
 inline constexpr std::string_view kServiceErrorCodeUnknownService = "unknown_service";
 inline constexpr std::string_view kServiceErrorCodeUnknownMethod = "unknown_method";
 inline constexpr std::string_view kServiceErrorCodeWrongMode = "wrong_mode";
+inline constexpr std::string_view kServiceErrorCodeInternal = "internal";
 
 enum class EndpointServiceReadiness : std::int32_t {
     Ready = 1,
@@ -445,6 +454,20 @@ struct ManifestResult {
     std::string resolved_revision;
 };
 
+// One representation of a catalogue entry's file. digest (sha256:<hex>) and
+// size are the representation's own bytes; a plain representation's digest is
+// the entry's digest. For oa-archive, entry is the zip entry name inside the
+// archive that holds the file, never a path, and encodings the unit encodings
+// it uses beside stored. The entry's digest stays the decoded file's: fit,
+// router aliases and rights see one model file.
+struct Representation {
+    std::string kind;
+    std::string digest;
+    std::int64_t size = 0;
+    std::string entry;
+    std::vector<std::string> encodings;
+};
+
 // One ranked catalogue entry for the asked use. title is the catalogue's
 // display name. family is the model family a runtime's router names. need_bytes
 // is size plus the KV cache at context plus the recorded startup residual plus
@@ -456,7 +479,9 @@ struct ManifestResult {
 // names the paired runtime that serves the entry otherwise; it is empty for
 // download. download_bytes is 0 when served. license is an SPDX license
 // expression. source and digest (sha256:<hex>) name the one file to fetch
-// (MODEL-K4); a source is never a path.
+// (MODEL-K4); a source is never a path. representations, when present, lists
+// the forms the catalogue vouches for of that one file (MODEL-K13); absent, the
+// file is plain.
 struct FitEntry {
     std::string title;
     std::string family;
@@ -469,22 +494,62 @@ struct FitEntry {
     std::string license;
     Ref source;
     std::string digest;
+    std::vector<Representation> representations;
 };
 
 // fitted carries the catalogue version and every entry of the use in rank
-// order, strongest first; the first entry that fits or is served is the pick.
-// pool_bytes is what a new card:0 lease could take now without a yield: the
-// lease book's free amount (RES-L2), net of measured use and the unoccupied
-// part of every live lease. A card carved from memory, or one the instrument
-// cannot read, takes the machine's memory pool. Every other outcome carries an
-// empty version, a zero pool and no entries. invalid is a use the catalogue
-// does not list; unavailable is a pool or offer read that could not answer;
-// forbidden is a receiving boundary or policy refusal.
+// order, strongest first. pick is the index of the first entry in rank order
+// that this machine serves or that fits here, and smallest the index of the
+// entry this machine could run with the least need; an entry a paired runtime
+// serves is neither. Each is absent when there is none. pool_bytes is what a
+// new card:0 lease could take now without a yield: the lease book's free amount
+// (RES-L2), net of measured use and the unoccupied part of every live lease. A
+// card carved from memory, or one the instrument cannot read, takes the
+// machine's memory pool. Every other outcome carries an empty version, a zero
+// pool and no entries. invalid is a use the catalogue does not list;
+// unavailable is a pool or offer read that could not answer; forbidden is a
+// receiving boundary or policy refusal.
 struct FitResult {
     FitOutcome outcome{};
     std::string catalog_version;
     std::int64_t pool_bytes = 0;
     std::vector<FitEntry> entries;
+    std::optional<std::int64_t> pick;
+    std::optional<std::int64_t> smallest;
+};
+
+// One ranked whole-task recipe for the asked use: a model set and engine that
+// run the task together. recipe is the name a runtime's router offers for it,
+// and title its display name. fit and availability follow MODEL-K2 with
+// need_bytes the recipe's measured peak. complete is true when the storage
+// inventory records every member file of the recipe in some store of this
+// computer or its download archive; it names no file, store or path.
+// download_bytes is 0 when complete and the members' total size otherwise.
+// estimate_seconds is present only when the asked width, height and frames
+// equal a preset the recipe's owner measured on its reviewed engine, and is
+// that measured time; any other shape omits it.
+struct RecipeFit {
+    std::string recipe;
+    std::string title;
+    std::string fit;
+    Availability availability{};
+    std::int64_t need_bytes = 0;
+    std::int64_t download_bytes = 0;
+    bool complete = false;
+    std::optional<std::int64_t> estimate_seconds;
+};
+
+// fitted carries the catalogue version and every recipe the catalogue lists for
+// the use, in catalogue rank order. pick is the index of the first recipe that
+// is complete and fits, else the first that is complete and slow, else the
+// first that fits; absent when there is none. Other outcomes carry an empty
+// version, a zero pool and no recipes, as FitResult does.
+struct RecipeFitResult {
+    FitOutcome outcome{};
+    std::string catalog_version;
+    std::int64_t pool_bytes = 0;
+    std::vector<RecipeFit> recipes;
+    std::optional<std::int64_t> pick;
 };
 
 // The one refusal record every OA service carries beside a refusing outcome
@@ -719,11 +784,19 @@ struct OAModelCatalogFitArguments {
     CatalogUse use{};
 };
 
+struct OAModelCatalogFitRecipesArguments {
+    CatalogUse use{};
+    std::int64_t width = 0;
+    std::int64_t height = 0;
+    std::int64_t frames = 0;
+};
+
 struct OAServiceFrame {
     std::int32_t version = 0;
     std::string service;
     std::string method;
     Raw arguments;
+    std::optional<std::int64_t> timeout_ms;
 };
 
 struct OAServiceReply {
@@ -750,11 +823,18 @@ struct OAModelManifestResolveResult {
 struct OAModelCatalogFitResult {
     FitResult value;
 };
+
+struct OAModelCatalogFitRecipesResult {
+    RecipeFitResult value;
+};
 inline void enc_ref(std::string&, const Ref&, int);
 inline void enc_lookup_result(std::string&, const LookupResult&, int);
 inline void enc_manifest_result(std::string&, const ManifestResult&, int);
+inline void enc_representation(std::string&, const Representation&, int);
 inline void enc_fit_entry(std::string&, const FitEntry&, int);
 inline void enc_fit_result(std::string&, const FitResult&, int);
+inline void enc_recipe_fit(std::string&, const RecipeFit&, int);
+inline void enc_recipe_fit_result(std::string&, const RecipeFitResult&, int);
 inline void enc_endpoint_refusal_detail(std::string&, const EndpointRefusalDetail&, int);
 inline void enc_endpoint_producer_check(std::string&, const EndpointProducerCheck&, int);
 inline void enc_endpoint_service_state(std::string&, const EndpointServiceState&, int);
@@ -763,12 +843,14 @@ inline void enc_endpoint_description_result(std::string&, const EndpointDescript
 inline void enc_oa_model_resolver_resolve_arguments(std::string&, const OAModelResolverResolveArguments&, int);
 inline void enc_oa_model_manifest_resolve_arguments(std::string&, const OAModelManifestResolveArguments&, int);
 inline void enc_oa_model_catalog_fit_arguments(std::string&, const OAModelCatalogFitArguments&, int);
+inline void enc_oa_model_catalog_fit_recipes_arguments(std::string&, const OAModelCatalogFitRecipesArguments&, int);
 inline void enc_oa_service_frame(std::string&, const OAServiceFrame&, int);
 inline void enc_oa_service_reply(std::string&, const OAServiceReply&, int);
 inline void enc_oa_service_error(std::string&, const OAServiceError&, int);
 inline void enc_oa_model_resolver_resolve_result(std::string&, const OAModelResolverResolveResult&, int);
 inline void enc_oa_model_manifest_resolve_result(std::string&, const OAModelManifestResolveResult&, int);
 inline void enc_oa_model_catalog_fit_result(std::string&, const OAModelCatalogFitResult&, int);
+inline void enc_oa_model_catalog_fit_recipes_result(std::string&, const OAModelCatalogFitRecipesResult&, int);
 
 inline void enc_ref(std::string& out, const Ref& v, int depth) {
     out += '{';
@@ -862,12 +944,64 @@ inline void enc_manifest_result(std::string& out, const ManifestResult& v, int d
     out += '}';
 }
 
+inline void enc_representation(std::string& out, const Representation& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.digest.size()); n < 1ULL || n > 135ULL) throw Refusal("bad_value",0);
+    for (const char ch : v.digest) { const auto c = static_cast<unsigned char>(ch); if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ':' || c == '_' || c == '.' || c == '-')) throw Refusal("bad_value",0); }
+    if (const auto n = static_cast<std::uint64_t>(v.entry.size()); n > 256ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.entry.size(); ++i) { const auto c = static_cast<unsigned char>(v.entry[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.entry.size() && static_cast<unsigned char>(v.entry[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (const auto n = static_cast<std::uint64_t>(v.encodings.size()); n > 8ULL) throw Refusal("bad_value",0);
+    for (const auto& oaElement : v.encodings) {
+    if (const auto n = static_cast<std::uint64_t>(oaElement.size()); n < 1ULL || n > 32ULL) throw Refusal("bad_value",0);
+    }
+    for (const auto& oaElement : v.encodings) {
+    for (const char ch : oaElement) { const auto c = static_cast<unsigned char>(ch); if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ':' || c == '_' || c == '.' || c == '-')) throw Refusal("bad_value",0); }
+    }
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "kind");
+    out += ": ";
+    esc(out, v.kind);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "digest");
+    out += ": ";
+    esc(out, v.digest);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "size");
+    out += ": ";
+    num(out, v.size);
+    if (!v.entry.empty()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "entry");
+        out += ": ";
+        esc(out, v.entry);
+    }
+    if (!v.encodings.empty()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "encodings");
+        out += ": ";
+        strs(out, v.encodings, depth + 1);
+    }
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
 inline void enc_fit_entry(std::string& out, const FitEntry& v, int depth) {
     if (const auto n = static_cast<std::uint64_t>(v.title.size()); n < 1ULL || n > 64ULL) throw Refusal("bad_value",0);
     if (const auto n = static_cast<std::uint64_t>(v.family.size()); n < 1ULL || n > 128ULL) throw Refusal("bad_value",0);
     if (const auto n = static_cast<std::uint64_t>(v.machine.size()); n > 128ULL) throw Refusal("bad_value",0);
     if (const auto n = static_cast<std::uint64_t>(v.license.size()); n > 128ULL) throw Refusal("bad_value",0);
     if (const auto n = static_cast<std::uint64_t>(v.digest.size()); n > 71ULL) throw Refusal("bad_value",0);
+    if (const auto n = static_cast<std::uint64_t>(v.representations.size()); n > 4ULL) throw Refusal("bad_value",0);
     if (wire_name(v.availability).empty()) throw Refusal("bad_enum", 0);
     out += '{';
     out += '\n';
@@ -935,6 +1069,14 @@ inline void enc_fit_entry(std::string& out, const FitEntry& v, int depth) {
     esc(out, "digest");
     out += ": ";
     esc(out, v.digest);
+    if (!v.representations.empty()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "representations");
+        out += ": ";
+        enc_list<Representation>(out, v.representations, depth + 1, enc_representation);
+    }
     out += '\n';
     pad(out, depth);
     out += '}';
@@ -968,6 +1110,128 @@ inline void enc_fit_result(std::string& out, const FitResult& v, int depth) {
     esc(out, "entries");
     out += ": ";
     enc_list<FitEntry>(out, v.entries, depth + 1, enc_fit_entry);
+    if (v.pick.has_value()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "pick");
+        out += ": ";
+        num(out, *v.pick);
+    }
+    if (v.smallest.has_value()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "smallest");
+        out += ": ";
+        num(out, *v.smallest);
+    }
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_recipe_fit(std::string& out, const RecipeFit& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.recipe.size()); n < 1ULL || n > 128ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.recipe.size(); ++i) { const auto c = static_cast<unsigned char>(v.recipe[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.recipe.size() && static_cast<unsigned char>(v.recipe[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (const auto n = static_cast<std::uint64_t>(v.title.size()); n < 1ULL || n > 64ULL) throw Refusal("bad_value",0);
+    if (v.need_bytes < 0LL || v.need_bytes > 9223372036854775807LL) throw Refusal("bad_value",0);
+    if (v.download_bytes < 0LL || v.download_bytes > 9223372036854775807LL) throw Refusal("bad_value",0);
+    if (v.estimate_seconds.has_value()) {
+    if (*v.estimate_seconds < 1LL || *v.estimate_seconds > 9223372036854775807LL) throw Refusal("bad_value",0);
+    }
+    if (wire_name(v.availability).empty()) throw Refusal("bad_enum", 0);
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "recipe");
+    out += ": ";
+    esc(out, v.recipe);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "title");
+    out += ": ";
+    esc(out, v.title);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "fit");
+    out += ": ";
+    esc(out, v.fit);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "availability");
+    out += ": ";
+    esc(out, std::string(wire_name(v.availability)));
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "need_bytes");
+    out += ": ";
+    num(out, v.need_bytes);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "download_bytes");
+    out += ": ";
+    num(out, v.download_bytes);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "complete");
+    out += ": ";
+    out += v.complete ? "true" : "false";
+    if (v.estimate_seconds.has_value()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "estimate_seconds");
+        out += ": ";
+        num(out, *v.estimate_seconds);
+    }
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_recipe_fit_result(std::string& out, const RecipeFitResult& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.catalog_version.size()); n > 32ULL) throw Refusal("bad_value",0);
+    if (const auto n = static_cast<std::uint64_t>(v.recipes.size()); n > 64ULL) throw Refusal("bad_value",0);
+    if (wire_name(v.outcome).empty()) throw Refusal("bad_enum", 0);
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "outcome");
+    out += ": ";
+    esc(out, std::string(wire_name(v.outcome)));
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "catalog_version");
+    out += ": ";
+    esc(out, v.catalog_version);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "pool_bytes");
+    out += ": ";
+    num(out, v.pool_bytes);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "recipes");
+    out += ": ";
+    enc_list<RecipeFit>(out, v.recipes, depth + 1, enc_recipe_fit);
+    if (v.pick.has_value()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "pick");
+        out += ": ";
+        num(out, *v.pick);
+    }
     out += '\n';
     pad(out, depth);
     out += '}';
@@ -1265,6 +1529,40 @@ inline void enc_oa_model_catalog_fit_arguments(std::string& out, const OAModelCa
     out += '}';
 }
 
+inline void enc_oa_model_catalog_fit_recipes_arguments(std::string& out, const OAModelCatalogFitRecipesArguments& v, int depth) {
+    if (v.width < 0LL || v.width > 16384LL) throw Refusal("bad_value",0);
+    if (v.height < 0LL || v.height > 16384LL) throw Refusal("bad_value",0);
+    if (v.frames < 0LL || v.frames > 1000000LL) throw Refusal("bad_value",0);
+    if (wire_name(v.use).empty()) throw Refusal("bad_enum", 0);
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "use");
+    out += ": ";
+    esc(out, std::string(wire_name(v.use)));
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "width");
+    out += ": ";
+    num(out, v.width);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "height");
+    out += ": ";
+    num(out, v.height);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "frames");
+    out += ": ";
+    num(out, v.frames);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
 inline void enc_oa_service_frame(std::string& out, const OAServiceFrame& v, int depth) {
     out += '{';
     out += '\n';
@@ -1290,6 +1588,14 @@ inline void enc_oa_service_frame(std::string& out, const OAServiceFrame& v, int 
     esc(out, "arguments");
     out += ": ";
     out += v.arguments;
+    if (v.timeout_ms.has_value()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "timeout_ms");
+        out += ": ";
+        num(out, *v.timeout_ms);
+    }
     out += '\n';
     pad(out, depth);
     out += '}';
@@ -1380,6 +1686,18 @@ inline void enc_oa_model_catalog_fit_result(std::string& out, const OAModelCatal
     esc(out, "value");
     out += ": ";
     enc_fit_result(out, v.value, depth + 1);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_oa_model_catalog_fit_recipes_result(std::string& out, const OAModelCatalogFitRecipesResult& v, int depth) {
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "value");
+    out += ": ";
+    enc_recipe_fit_result(out, v.value, depth + 1);
     out += '\n';
     pad(out, depth);
     out += '}';
@@ -1837,8 +2155,11 @@ inline void check_encoded_size(const Reader& r, std::size_t limit) {
 inline Ref decode_ref(Reader& r);
 inline LookupResult decode_lookup_result(Reader& r);
 inline ManifestResult decode_manifest_result(Reader& r);
+inline Representation decode_representation(Reader& r);
 inline FitEntry decode_fit_entry(Reader& r);
 inline FitResult decode_fit_result(Reader& r);
+inline RecipeFit decode_recipe_fit(Reader& r);
+inline RecipeFitResult decode_recipe_fit_result(Reader& r);
 inline EndpointRefusalDetail decode_endpoint_refusal_detail(Reader& r);
 inline EndpointProducerCheck decode_endpoint_producer_check(Reader& r);
 inline EndpointServiceState decode_endpoint_service_state(Reader& r);
@@ -1847,12 +2168,14 @@ inline EndpointDescriptionResult decode_endpoint_description_result(Reader& r);
 inline OAModelResolverResolveArguments decode_oa_model_resolver_resolve_arguments(Reader& r);
 inline OAModelManifestResolveArguments decode_oa_model_manifest_resolve_arguments(Reader& r);
 inline OAModelCatalogFitArguments decode_oa_model_catalog_fit_arguments(Reader& r);
+inline OAModelCatalogFitRecipesArguments decode_oa_model_catalog_fit_recipes_arguments(Reader& r);
 inline OAServiceFrame decode_oa_service_frame(Reader& r);
 inline OAServiceReply decode_oa_service_reply(Reader& r);
 inline OAServiceError decode_oa_service_error(Reader& r);
 inline OAModelResolverResolveResult decode_oa_model_resolver_resolve_result(Reader& r);
 inline OAModelManifestResolveResult decode_oa_model_manifest_resolve_result(Reader& r);
 inline OAModelCatalogFitResult decode_oa_model_catalog_fit_result(Reader& r);
+inline OAModelCatalogFitRecipesResult decode_oa_model_catalog_fit_recipes_result(Reader& r);
 
 inline Ref decode_ref(Reader& r) {
     if (r.at() != '{') r.refuse("wrong_type");
@@ -2003,6 +2326,70 @@ inline ManifestResult decode_manifest_result(Reader& r) {
     return v;
 }
 
+inline Representation decode_representation(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    Representation v;
+    std::map<std::string, bool> unknown_keys;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "kind") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.kind = r.str();
+            } else if (key == "digest") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.digest = r.str();
+            } else if (key == "size") {
+                if (seen & 4u) r.refuse("duplicate_field");
+                seen |= 4u;
+                v.size = r.integer(INT64_MIN, INT64_MAX);
+            } else if (key == "entry") {
+                if (seen & 8u) r.refuse("duplicate_field");
+                seen |= 8u;
+                v.entry = r.str();
+            } else if (key == "encodings") {
+                if (seen & 16u) r.refuse("duplicate_field");
+                seen |= 16u;
+                v.encodings = r.str_list();
+            } else {
+                if (!unknown_keys.emplace(key, true).second) r.refuse("duplicate_key");
+                r.skip_value();
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 7u) != 7u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.digest.size()); n < 1ULL || n > 135ULL) r.refuse("bad_value");
+    for (const char ch : v.digest) { const auto c = static_cast<unsigned char>(ch); if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ':' || c == '_' || c == '.' || c == '-')) r.refuse("bad_value"); }
+    if (const auto n = static_cast<std::uint64_t>(v.entry.size()); n > 256ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.entry.size(); ++i) { const auto c = static_cast<unsigned char>(v.entry[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.entry.size() && static_cast<unsigned char>(v.entry[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (const auto n = static_cast<std::uint64_t>(v.encodings.size()); n > 8ULL) r.refuse("bad_value");
+    for (const auto& oaElement : v.encodings) {
+    if (const auto n = static_cast<std::uint64_t>(oaElement.size()); n < 1ULL || n > 32ULL) r.refuse("bad_value");
+    }
+    for (const auto& oaElement : v.encodings) {
+    for (const char ch : oaElement) { const auto c = static_cast<unsigned char>(ch); if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ':' || c == '_' || c == '.' || c == '-')) r.refuse("bad_value"); }
+    }
+    return v;
+}
+
 inline FitEntry decode_fit_entry(Reader& r) {
     if (r.at() != '{') r.refuse("wrong_type");
     r.enter();
@@ -2065,6 +2452,10 @@ inline FitEntry decode_fit_entry(Reader& r) {
                 if (seen & 1024u) r.refuse("duplicate_field");
                 seen |= 1024u;
                 v.digest = r.str();
+            } else if (key == "representations") {
+                if (seen & 2048u) r.refuse("duplicate_field");
+                seen |= 2048u;
+                v.representations = decode_list<Representation>(r, decode_representation);
             } else {
                 if (!unknown_keys.emplace(key, true).second) r.refuse("duplicate_key");
                 r.skip_value();
@@ -2083,6 +2474,7 @@ inline FitEntry decode_fit_entry(Reader& r) {
     if (const auto n = static_cast<std::uint64_t>(v.machine.size()); n > 128ULL) r.refuse("bad_value");
     if (const auto n = static_cast<std::uint64_t>(v.license.size()); n > 128ULL) r.refuse("bad_value");
     if (const auto n = static_cast<std::uint64_t>(v.digest.size()); n > 71ULL) r.refuse("bad_value");
+    if (const auto n = static_cast<std::uint64_t>(v.representations.size()); n > 4ULL) r.refuse("bad_value");
     if (wire_availability) {
         const auto parsed = parse_availability(*wire_availability);
         if (!parsed) r.refuse("bad_enum");
@@ -2125,6 +2517,14 @@ inline FitResult decode_fit_result(Reader& r) {
                 if (seen & 8u) r.refuse("duplicate_field");
                 seen |= 8u;
                 v.entries = decode_list<FitEntry>(r, decode_fit_entry);
+            } else if (key == "pick") {
+                if (seen & 16u) r.refuse("duplicate_field");
+                seen |= 16u;
+                v.pick = r.integer(INT64_MIN, INT64_MAX);
+            } else if (key == "smallest") {
+                if (seen & 32u) r.refuse("duplicate_field");
+                seen |= 32u;
+                v.smallest = r.integer(INT64_MIN, INT64_MAX);
             } else {
                 if (!unknown_keys.emplace(key, true).second) r.refuse("duplicate_key");
                 r.skip_value();
@@ -2140,6 +2540,146 @@ inline FitResult decode_fit_result(Reader& r) {
     if ((seen & 15u) != 15u) r.refuse("missing_field");
     if (const auto n = static_cast<std::uint64_t>(v.catalog_version.size()); n > 32ULL) r.refuse("bad_value");
     if (const auto n = static_cast<std::uint64_t>(v.entries.size()); n > 64ULL) r.refuse("bad_value");
+    if (wire_outcome) {
+        const auto parsed = parse_fit_outcome(*wire_outcome);
+        if (!parsed) r.refuse("bad_enum");
+        v.outcome = *parsed;
+    }
+    return v;
+}
+
+inline RecipeFit decode_recipe_fit(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    RecipeFit v;
+    std::map<std::string, bool> unknown_keys;
+    std::optional<std::string> wire_availability;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "recipe") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.recipe = r.str();
+            } else if (key == "title") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.title = r.str();
+            } else if (key == "fit") {
+                if (seen & 4u) r.refuse("duplicate_field");
+                seen |= 4u;
+                v.fit = r.str();
+            } else if (key == "availability") {
+                if (seen & 8u) r.refuse("duplicate_field");
+                seen |= 8u;
+                wire_availability = r.str();
+            } else if (key == "need_bytes") {
+                if (seen & 16u) r.refuse("duplicate_field");
+                seen |= 16u;
+                v.need_bytes = r.integer(INT64_MIN, INT64_MAX);
+            } else if (key == "download_bytes") {
+                if (seen & 32u) r.refuse("duplicate_field");
+                seen |= 32u;
+                v.download_bytes = r.integer(INT64_MIN, INT64_MAX);
+            } else if (key == "complete") {
+                if (seen & 64u) r.refuse("duplicate_field");
+                seen |= 64u;
+                v.complete = r.boolean();
+            } else if (key == "estimate_seconds") {
+                if (seen & 128u) r.refuse("duplicate_field");
+                seen |= 128u;
+                v.estimate_seconds = r.integer(INT64_MIN, INT64_MAX);
+            } else {
+                if (!unknown_keys.emplace(key, true).second) r.refuse("duplicate_key");
+                r.skip_value();
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 127u) != 127u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.recipe.size()); n < 1ULL || n > 128ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.recipe.size(); ++i) { const auto c = static_cast<unsigned char>(v.recipe[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.recipe.size() && static_cast<unsigned char>(v.recipe[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (const auto n = static_cast<std::uint64_t>(v.title.size()); n < 1ULL || n > 64ULL) r.refuse("bad_value");
+    if (v.need_bytes < 0LL || v.need_bytes > 9223372036854775807LL) r.refuse("bad_value");
+    if (v.download_bytes < 0LL || v.download_bytes > 9223372036854775807LL) r.refuse("bad_value");
+    if (v.estimate_seconds.has_value()) {
+    if (*v.estimate_seconds < 1LL || *v.estimate_seconds > 9223372036854775807LL) r.refuse("bad_value");
+    }
+    if (wire_availability) {
+        const auto parsed = parse_availability(*wire_availability);
+        if (!parsed) r.refuse("bad_enum");
+        v.availability = *parsed;
+    }
+    return v;
+}
+
+inline RecipeFitResult decode_recipe_fit_result(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    RecipeFitResult v;
+    std::map<std::string, bool> unknown_keys;
+    std::optional<std::string> wire_outcome;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "outcome") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                wire_outcome = r.str();
+            } else if (key == "catalog_version") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.catalog_version = r.str();
+            } else if (key == "pool_bytes") {
+                if (seen & 4u) r.refuse("duplicate_field");
+                seen |= 4u;
+                v.pool_bytes = r.integer(INT64_MIN, INT64_MAX);
+            } else if (key == "recipes") {
+                if (seen & 8u) r.refuse("duplicate_field");
+                seen |= 8u;
+                v.recipes = decode_list<RecipeFit>(r, decode_recipe_fit);
+            } else if (key == "pick") {
+                if (seen & 16u) r.refuse("duplicate_field");
+                seen |= 16u;
+                v.pick = r.integer(INT64_MIN, INT64_MAX);
+            } else {
+                if (!unknown_keys.emplace(key, true).second) r.refuse("duplicate_key");
+                r.skip_value();
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 15u) != 15u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.catalog_version.size()); n > 32ULL) r.refuse("bad_value");
+    if (const auto n = static_cast<std::uint64_t>(v.recipes.size()); n > 64ULL) r.refuse("bad_value");
     if (wire_outcome) {
         const auto parsed = parse_fit_outcome(*wire_outcome);
         if (!parsed) r.refuse("bad_enum");
@@ -2598,6 +3138,62 @@ inline OAModelCatalogFitArguments decode_oa_model_catalog_fit_arguments(Reader& 
     return v;
 }
 
+inline OAModelCatalogFitRecipesArguments decode_oa_model_catalog_fit_recipes_arguments(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OAModelCatalogFitRecipesArguments v;
+    std::optional<std::string> wire_use;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "use") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                wire_use = r.str();
+            } else if (key == "width") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.width = r.integer(INT64_MIN, INT64_MAX);
+            } else if (key == "height") {
+                if (seen & 4u) r.refuse("duplicate_field");
+                seen |= 4u;
+                v.height = r.integer(INT64_MIN, INT64_MAX);
+            } else if (key == "frames") {
+                if (seen & 8u) r.refuse("duplicate_field");
+                seen |= 8u;
+                v.frames = r.integer(INT64_MIN, INT64_MAX);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 15u) != 15u) r.refuse("missing_field");
+    if (v.width < 0LL || v.width > 16384LL) r.refuse("bad_value");
+    if (v.height < 0LL || v.height > 16384LL) r.refuse("bad_value");
+    if (v.frames < 0LL || v.frames > 1000000LL) r.refuse("bad_value");
+    if (wire_use) {
+        const auto parsed = parse_catalog_use(*wire_use);
+        if (!parsed) r.refuse("bad_enum");
+        v.use = *parsed;
+    }
+    return v;
+}
+
 inline OAServiceFrame decode_oa_service_frame(Reader& r) {
     if (r.at() != '{') r.refuse("wrong_type");
     r.enter();
@@ -2630,6 +3226,10 @@ inline OAServiceFrame decode_oa_service_frame(Reader& r) {
                 if (seen & 8u) r.refuse("duplicate_field");
                 seen |= 8u;
                 v.arguments = r.raw_value();
+            } else if (key == "timeout_ms") {
+                if (seen & 16u) r.refuse("duplicate_field");
+                seen |= 16u;
+                v.timeout_ms = r.integer(INT64_MIN, INT64_MAX);
             } else {
                 r.refuse("unknown_field");
             }
@@ -2840,6 +3440,41 @@ inline OAModelCatalogFitResult decode_oa_model_catalog_fit_result(Reader& r) {
     return v;
 }
 
+inline OAModelCatalogFitRecipesResult decode_oa_model_catalog_fit_recipes_result(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OAModelCatalogFitRecipesResult v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "value") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.value = decode_recipe_fit_result(r);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    return v;
+}
+
 }  // namespace detail
 
 inline Ref decode(std::string_view data) {
@@ -2901,6 +3536,21 @@ template <> inline ManifestResult from_json<ManifestResult>(std::string_view dat
     return v;
 }
 
+inline std::string to_json(const Representation& v) {
+    std::string out;
+    detail::enc_representation(out, v, 0);
+    return out;
+}
+
+template <> inline Representation from_json<Representation>(std::string_view data) {
+    detail::Reader r{data};
+    r.skip_ws();
+    Representation v = detail::decode_representation(r);
+    r.skip_ws();
+    if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
+    return v;
+}
+
 inline std::string to_json(const FitEntry& v) {
     std::string out;
     detail::enc_fit_entry(out, v, 0);
@@ -2926,6 +3576,36 @@ template <> inline FitResult from_json<FitResult>(std::string_view data) {
     detail::Reader r{data};
     r.skip_ws();
     FitResult v = detail::decode_fit_result(r);
+    r.skip_ws();
+    if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
+    return v;
+}
+
+inline std::string to_json(const RecipeFit& v) {
+    std::string out;
+    detail::enc_recipe_fit(out, v, 0);
+    return out;
+}
+
+template <> inline RecipeFit from_json<RecipeFit>(std::string_view data) {
+    detail::Reader r{data};
+    r.skip_ws();
+    RecipeFit v = detail::decode_recipe_fit(r);
+    r.skip_ws();
+    if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
+    return v;
+}
+
+inline std::string to_json(const RecipeFitResult& v) {
+    std::string out;
+    detail::enc_recipe_fit_result(out, v, 0);
+    return out;
+}
+
+template <> inline RecipeFitResult from_json<RecipeFitResult>(std::string_view data) {
+    detail::Reader r{data};
+    r.skip_ws();
+    RecipeFitResult v = detail::decode_recipe_fit_result(r);
     r.skip_ws();
     if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
     return v;
@@ -3028,16 +3708,54 @@ inline std::string service_name(std::string_view frame){return detail::service_p
 struct FrameExchanger{virtual ~FrameExchanger()=default;virtual std::string exchange_frame(std::string_view frame)=0;};
 struct ServiceError:std::runtime_error{std::string code,message;ServiceError(std::string c,std::string m):std::runtime_error(m.empty()?c:m),code(c),message(m){}};
 namespace detail {
+struct ServiceRetime {
+ OAServiceFrame& request;
+ void operator()(std::uint32_t remaining_ms,std::string& rebuilt) const {
+  request.timeout_ms=remaining_ms;
+  rebuilt.clear();
+  enc_oa_service_frame(rebuilt,request,0);
+  service_payload(rebuilt);
+ }
+};
+template<class Transport,class Access=::abstraction::ipc::detail::GeneratedFrameCall>
+auto exchange_service_frame(Transport& transport,std::string_view frame,OAServiceFrame& request,int)
+ -> decltype(Access::exchange(transport,frame,ServiceRetime{request})) {
+ return Access::exchange(transport,frame,ServiceRetime{request});
+}
+template<class Transport>
+decltype(auto) exchange_service_frame(Transport& transport,std::string_view frame,OAServiceFrame&,long) {
+ return transport.exchange_frame(frame);
+}
 inline Raw service_response(std::string_view frame,std::string_view service,std::string_view method){
  Reader r{frame};r.skip_ws();auto v=decode_oa_service_reply(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");if(v.version!=1)throw DispatchError("unknown_version");if(v.service!=service||v.method!=method)throw DispatchError("mismatched_response");
  if(!v.ok){Reader e{v.payload};e.depth=1;e.skip_ws();auto error=decode_oa_service_error(e);e.skip_ws();if(e.pos!=e.buf.size())e.refuse("trailing_bytes");if(error.code.empty())throw DispatchError("invalid_error");throw ServiceError(error.code,error.message);}return v.payload;
 }
 inline std::string service_reply(const OAServiceFrame& request,const Raw& payload,const ServiceError* error=nullptr){
  OAServiceReply reply;reply.version=1;reply.service=request.service;reply.method=request.method;reply.ok=error==nullptr;reply.payload=payload;
- if(error){OAServiceError e;e.code=error->code.empty()?"handler_error":error->code;e.message=error->message;reply.payload.clear();enc_oa_service_error(reply.payload,e,1);}
+ if(error){OAServiceError e;e.code=error->code.empty()?"internal":error->code;e.message=error->code.empty()?"handler failed":error->message;reply.payload.clear();enc_oa_service_error(reply.payload,e,1);}
  std::string frame;enc_oa_service_reply(frame,reply,0);Reader r{frame};r.skip_ws();decode_oa_service_reply(r);return frame;
 }
 }  // namespace detail
+// The context a handler call runs under (abstraction-ipc IPC-A1, IPC-D5):
+// the caller's remaining time the frame carried as timeout_ms, and a flag the
+// receiver sets when the caller's connection closes. A handler reads it
+// through call_context() and stops its work once done().
+struct CallContext{
+ std::optional<std::chrono::steady_clock::time_point> deadline;
+ const std::atomic<bool>* closed=nullptr;
+ // Time left before the deadline, never below zero; none without one.
+ std::optional<std::chrono::milliseconds> remaining()const{if(!deadline)return std::nullopt;auto left=std::chrono::duration_cast<std::chrono::milliseconds>(*deadline-std::chrono::steady_clock::now());return left.count()<0?std::chrono::milliseconds(0):left;}
+ // Whether the caller's deadline passed or its connection closed.
+ bool done()const{if(closed&&closed->load())return true;return deadline&&std::chrono::steady_clock::now()>=*deadline;}
+};
+namespace detail {
+inline thread_local const CallContext* current_call=nullptr;
+struct CallScope{const CallContext* prior;explicit CallScope(const CallContext* c):prior(current_call){current_call=c;}~CallScope(){current_call=prior;}CallScope(const CallScope&)=delete;CallScope& operator=(const CallScope&)=delete;};
+inline CallContext call_context_of(const OAServiceFrame& v,const std::atomic<bool>* closed){CallContext c;c.closed=closed;if(v.timeout_ms&&*v.timeout_ms<=std::int64_t(86400000)*36500){auto ms=*v.timeout_ms<0?0:*v.timeout_ms;c.deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(ms);}return c;}
+}  // namespace detail
+// The CallContext of the handler call running on this thread; outside one, a
+// context with no deadline that never closes.
+inline CallContext call_context(){return detail::current_call?*detail::current_call:CallContext{};}
 
 // The base-protocol service every dispatcher answers beside its own.
 inline constexpr std::string_view kEndpointContract="abstraction.facade/endpoint@1";
@@ -3096,7 +3814,7 @@ template<class Transport>struct ModelResolverClient:ModelResolver{Transport& tra
 LookupResult resolve(const Ref& ref)override{detail::OAModelResolverResolveArguments args;
 args.ref=ref;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.model/resolver@1";v.method="Resolve";detail::enc_oa_model_resolver_resolve_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_model_resolver_resolve_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_model_resolver_resolve_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 if ((wire_name(result.value.outcome)=="resolved")!=result.value.request.has_value()) throw ServiceError("invalid_result","");
 return result.value;
 }
@@ -3113,7 +3831,12 @@ void write_frame(std::string_view frame)override{auto v=detail::service_payload(
 if(v.method=="Resolve"){
 throw DispatchError("wrong_mode");}
 throw DispatchError("unknown_method");}
-std::string exchange_frame(std::string_view frame)override{auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.model/resolver@1"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+std::string exchange_frame(std::string_view frame)override{return exchange_frame(frame,nullptr);}
+// Answers frame. closed, a flag the receiver sets when the caller's connection
+// closes, and the frame's timeout_ms make the CallContext the handler reads
+// through call_context().
+std::string exchange_frame(std::string_view frame,const std::atomic<bool>* closed){auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.model/resolver@1"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+const CallContext call=detail::call_context_of(v,closed);detail::CallScope scope(&call);
 try{
 if(v.method=="Resolve"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_model_resolver_resolve_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_resolve(args);return detail::service_reply(v,payload);}
@@ -3124,7 +3847,7 @@ Raw invoke_resolve(const detail::OAModelResolverResolveArguments&args){
 LookupResult result{};
 try{
 result=handler.resolve(args.ref);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 if ((wire_name(result.outcome)=="resolved")!=result.request.has_value()) throw ServiceError("invalid_result","");
 detail::OAModelResolverResolveResult value;
@@ -3144,7 +3867,7 @@ template<class Transport>struct ModelManifestClient:ModelManifest{Transport& tra
 ManifestResult resolve(const Ref& ref)override{detail::OAModelManifestResolveArguments args;
 args.ref=ref;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.model/manifest@1";v.method="Resolve";detail::enc_oa_model_manifest_resolve_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_model_manifest_resolve_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_model_manifest_resolve_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 if ((wire_name(result.value.outcome)=="resolved")!=result.value.manifest.has_value()) throw ServiceError("invalid_result","");
 return result.value;
 }
@@ -3161,7 +3884,12 @@ void write_frame(std::string_view frame)override{auto v=detail::service_payload(
 if(v.method=="Resolve"){
 throw DispatchError("wrong_mode");}
 throw DispatchError("unknown_method");}
-std::string exchange_frame(std::string_view frame)override{auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.model/manifest@1"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+std::string exchange_frame(std::string_view frame)override{return exchange_frame(frame,nullptr);}
+// Answers frame. closed, a flag the receiver sets when the caller's connection
+// closes, and the frame's timeout_ms make the CallContext the handler reads
+// through call_context().
+std::string exchange_frame(std::string_view frame,const std::atomic<bool>* closed){auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.model/manifest@1"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+const CallContext call=detail::call_context_of(v,closed);detail::CallScope scope(&call);
 try{
 if(v.method=="Resolve"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_model_manifest_resolve_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_resolve(args);return detail::service_reply(v,payload);}
@@ -3172,7 +3900,7 @@ Raw invoke_resolve(const detail::OAModelManifestResolveArguments&args){
 ManifestResult result{};
 try{
 result=handler.resolve(args.ref);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 if ((wire_name(result.outcome)=="resolved")!=result.manifest.has_value()) throw ServiceError("invalid_result","");
 detail::OAModelManifestResolveResult value;
@@ -3187,12 +3915,22 @@ std::pair<std::vector<std::string>,std::map<std::string,std::string>>(*metadata_
 };
 struct ModelCatalog{virtual ~ModelCatalog()=default;
 virtual FitResult fit(const CatalogUse& use)=0;
+virtual RecipeFitResult fit_recipes(const CatalogUse& use,const std::int64_t& width,const std::int64_t& height,const std::int64_t& frames)=0;
 };
 template<class Transport>struct ModelCatalogClient:ModelCatalog{Transport& transport_;explicit ModelCatalogClient(Transport&t):transport_(t){}
 FitResult fit(const CatalogUse& use)override{detail::OAModelCatalogFitArguments args;
 args.use=use;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.model/catalog@1";v.method="Fit";detail::enc_oa_model_catalog_fit_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_model_catalog_fit_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_model_catalog_fit_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+return result.value;
+}
+RecipeFitResult fit_recipes(const CatalogUse& use,const std::int64_t& width,const std::int64_t& height,const std::int64_t& frames)override{detail::OAModelCatalogFitRecipesArguments args;
+args.use=use;
+args.width=width;
+args.height=height;
+args.frames=frames;
+detail::OAServiceFrame v;v.version=1;v.service="abstraction.model/catalog@1";v.method="FitRecipes";detail::enc_oa_model_catalog_fit_recipes_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_model_catalog_fit_recipes_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 };
@@ -3202,16 +3940,25 @@ struct ModelCatalogDispatcher:FrameWriter,FrameExchanger{ModelCatalog&handler;ex
 template<class H,class=decltype(static_cast<ModelCatalog&>(*static_cast<H*>(nullptr)))>explicit ModelCatalogDispatcher(H&h):handler(h),ready_self_(&h),ready_hook_(detail::ready_hook<H>(0)),metadata_hook_(detail::metadata_hook<H>(0)){}
 // This dispatcher's service as abstraction.facade/endpoint@1 Describe lists it.
 DescribedService describe_service()const{DescribedService s{"abstraction.model/catalog@1",true,std::string()};if(ready_hook_){s.ready=ready_hook_(ready_self_,s.why);if(s.ready)s.why.clear();}return s;}
-std::string describe_service_definition_hash()const{return "sha256:2bdc2f50bad11369d39a3c6a269a85bb7cdc5ead2e529b67d7abb625490b655a";}
+std::string describe_service_definition_hash()const{return "sha256:a6cf4fdd2046c707eb896b0a68fb0056d51831b7e03bfa4d6c94e77f9ca3908d";}
 std::pair<std::vector<std::string>,std::map<std::string,std::string>> describe_service_metadata()const{if(metadata_hook_)return metadata_hook_(ready_self_);return {};}
 void write_frame(std::string_view frame)override{auto v=detail::service_payload(frame);if(v.service!="abstraction.model/catalog@1")throw DispatchError("unknown_service");
 if(v.method=="Fit"){
 throw DispatchError("wrong_mode");}
+if(v.method=="FitRecipes"){
+throw DispatchError("wrong_mode");}
 throw DispatchError("unknown_method");}
-std::string exchange_frame(std::string_view frame)override{auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.model/catalog@1"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+std::string exchange_frame(std::string_view frame)override{return exchange_frame(frame,nullptr);}
+// Answers frame. closed, a flag the receiver sets when the caller's connection
+// closes, and the frame's timeout_ms make the CallContext the handler reads
+// through call_context().
+std::string exchange_frame(std::string_view frame,const std::atomic<bool>* closed){auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.model/catalog@1"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+const CallContext call=detail::call_context_of(v,closed);detail::CallScope scope(&call);
 try{
 if(v.method=="Fit"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_model_catalog_fit_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_fit(args);return detail::service_reply(v,payload);}
+if(v.method=="FitRecipes"){
+detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_model_catalog_fit_recipes_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_fit_recipes(args);return detail::service_reply(v,payload);}
 throw ServiceError("unknown_method","");}catch(const ServiceError&e){return detail::service_reply(v,"",&e);}catch(const Refusal&e){ServiceError error(e.word,"");return detail::service_reply(v,"",&error);}
 }
 private:
@@ -3219,11 +3966,22 @@ Raw invoke_fit(const detail::OAModelCatalogFitArguments&args){
 FitResult result{};
 try{
 result=handler.fit(args.use);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OAModelCatalogFitResult value;
 value.value=result;
 Raw payload;detail::enc_oa_model_catalog_fit_result(payload,value,1);detail::Reader r{payload};r.depth=1;r.skip_ws();detail::decode_oa_model_catalog_fit_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");return payload;
+}catch(...){throw ServiceError("invalid_result","");}
+}
+Raw invoke_fit_recipes(const detail::OAModelCatalogFitRecipesArguments&args){
+RecipeFitResult result{};
+try{
+result=handler.fit_recipes(args.use,args.width,args.height,args.frames);
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
+try{
+detail::OAModelCatalogFitRecipesResult value;
+value.value=result;
+Raw payload;detail::enc_oa_model_catalog_fit_recipes_result(payload,value,1);detail::Reader r{payload};r.depth=1;r.skip_ws();detail::decode_oa_model_catalog_fit_recipes_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");return payload;
 }catch(...){throw ServiceError("invalid_result","");}
 }
 private:
@@ -3264,6 +4022,13 @@ inline std::string encode_manifest_result(const ManifestResult& v){return detail
 inline ManifestResult decode_manifest_result(std::string_view in){std::size_t n=0;auto v=detail::decode_manifest_result_at(in,0,64,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
 
 namespace detail {
+inline Representation decode_representation_at(std::string_view in,int depth,int limit,std::size_t& consumed){detail::Reader r{in};if(depth<0||limit<1)r.refuse("depth_exceeded");r.depth=depth;r.limit=limit<64?limit:64;r.skip_ws();auto v=detail::decode_representation(r);consumed=r.pos;return v;}
+inline std::string encode_representation_at(const Representation& v,int depth){detail::Reader r{""};if(depth<0||depth>=64)r.refuse("depth_exceeded");std::string out;detail::enc_representation(out,v,depth);std::size_t n=0;decode_representation_at(out,depth,64,n);return out;}
+}  // namespace detail
+inline std::string encode_representation(const Representation& v){return detail::encode_representation_at(v,0)+"\n";}
+inline Representation decode_representation(std::string_view in){std::size_t n=0;auto v=detail::decode_representation_at(in,0,64,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
+
+namespace detail {
 inline FitEntry decode_fit_entry_at(std::string_view in,int depth,int limit,std::size_t& consumed){detail::Reader r{in};if(depth<0||limit<1)r.refuse("depth_exceeded");r.depth=depth;r.limit=limit<64?limit:64;r.skip_ws();auto v=detail::decode_fit_entry(r);consumed=r.pos;return v;}
 inline std::string encode_fit_entry_at(const FitEntry& v,int depth){detail::Reader r{""};if(depth<0||depth>=64)r.refuse("depth_exceeded");std::string out;detail::enc_fit_entry(out,v,depth);std::size_t n=0;decode_fit_entry_at(out,depth,64,n);return out;}
 }  // namespace detail
@@ -3276,6 +4041,20 @@ inline std::string encode_fit_result_at(const FitResult& v,int depth){detail::Re
 }  // namespace detail
 inline std::string encode_fit_result(const FitResult& v){return detail::encode_fit_result_at(v,0)+"\n";}
 inline FitResult decode_fit_result(std::string_view in){std::size_t n=0;auto v=detail::decode_fit_result_at(in,0,64,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
+
+namespace detail {
+inline RecipeFit decode_recipe_fit_at(std::string_view in,int depth,int limit,std::size_t& consumed){detail::Reader r{in};if(depth<0||limit<1)r.refuse("depth_exceeded");r.depth=depth;r.limit=limit<64?limit:64;r.skip_ws();auto v=detail::decode_recipe_fit(r);consumed=r.pos;return v;}
+inline std::string encode_recipe_fit_at(const RecipeFit& v,int depth){detail::Reader r{""};if(depth<0||depth>=64)r.refuse("depth_exceeded");std::string out;detail::enc_recipe_fit(out,v,depth);std::size_t n=0;decode_recipe_fit_at(out,depth,64,n);return out;}
+}  // namespace detail
+inline std::string encode_recipe_fit(const RecipeFit& v){return detail::encode_recipe_fit_at(v,0)+"\n";}
+inline RecipeFit decode_recipe_fit(std::string_view in){std::size_t n=0;auto v=detail::decode_recipe_fit_at(in,0,64,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
+
+namespace detail {
+inline RecipeFitResult decode_recipe_fit_result_at(std::string_view in,int depth,int limit,std::size_t& consumed){detail::Reader r{in};if(depth<0||limit<1)r.refuse("depth_exceeded");r.depth=depth;r.limit=limit<64?limit:64;r.skip_ws();auto v=detail::decode_recipe_fit_result(r);consumed=r.pos;return v;}
+inline std::string encode_recipe_fit_result_at(const RecipeFitResult& v,int depth){detail::Reader r{""};if(depth<0||depth>=64)r.refuse("depth_exceeded");std::string out;detail::enc_recipe_fit_result(out,v,depth);std::size_t n=0;decode_recipe_fit_result_at(out,depth,64,n);return out;}
+}  // namespace detail
+inline std::string encode_recipe_fit_result(const RecipeFitResult& v){return detail::encode_recipe_fit_result_at(v,0)+"\n";}
+inline RecipeFitResult decode_recipe_fit_result(std::string_view in){std::size_t n=0;auto v=detail::decode_recipe_fit_result_at(in,0,64,n);detail::Reader r{in};r.pos=n;r.skip_ws();if(r.pos!=in.size())r.refuse("trailing_bytes");return v;}
 
 inline std::string encode(const Ref& v){return encode_ref(v);}
 

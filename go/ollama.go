@@ -38,6 +38,10 @@ type Ollama struct {
 
 func (Ollama) Registry() string { return "ollama" }
 
+// ReadsLocalFiles is true: Resolve reads Ollama's manifests and blobs on this
+// machine.
+func (Ollama) ReadsLocalFiles() bool { return true }
+
 func (o Ollama) root() string {
 	if o.Root != "" {
 		return o.Root

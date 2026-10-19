@@ -11,7 +11,7 @@ from that listener. Held by: `idl/gen/service_test.go`
 same-account identity-bound model lookup through explicitly configured
 registry providers, and `abstraction.model/manifest@1`, the same lookup
 published as a storage descriptor, and `abstraction.model/catalog@1`, the
-release-curated model catalogue ranked for one use on this machine. A 0.8.0
+release-curated model catalogue ranked for one use on this machine. The
 runtime serves `resolver@1` and `catalog@1` on one endpoint (`go/service`); no
 server registers `manifest@1` (see "Not built"). This file states the obligations a
 provider meets; [README.md](README.md) holds the walkthrough.
@@ -22,10 +22,7 @@ Binds: `model.thrift`
 
 The conventions every OA contract carries are stated once in [CONVENTIONS.md](https://github.com/openabstractions/abstractions/blob/main/idl/CONVENTIONS.md); a rule here that applies one cites its `CONV-` id.
 
-The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD",
-"SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this
-document are to be interpreted as described in BCP 14 [RFC2119] [RFC8174]
-when, and only when, they appear in all capitals, as shown here.
+Key words follow idl/CONVENTIONS.md.
 
 The rule ids below, such as `MODEL-C1`, are what tests and refusals cite. A
 retired id is never reused; [HISTORY.md](HISTORY.md) keeps it with the
@@ -35,9 +32,6 @@ release it left.
 | --- | --- |
 | C | resolution and descriptor rules |
 | K | the model catalogue and its fit rule |
-
-This release renames no field of `resolver@1` or `manifest@1`; Reading this
-page carries no prose-to-wire table.
 
 ## Resolution
 
@@ -168,6 +162,11 @@ weight file, ask a registry, submit a job or change anything. A use the
 catalogue does not list is `invalid`; a pool or offer read that cannot answer
 is `unavailable`. Fit is gated like router@1 Offer, by
 `abstraction.router/inventory.read` on `abstraction.router/inventory`.
+A fitted answer's `pick` is the index of the first entry in rank order that
+this computer serves or that fits here, and `smallest` the index of the entry
+this computer could run with the least need. An entry a paired runtime
+serves is neither, and each is absent when there is none, and on every
+outcome other than `fitted`.
 
 **[MODEL-K4] A source is never a path.** An entry's source is a registry,
 repository, revision and file, with the file's `sha256:` digest.
@@ -175,11 +174,61 @@ repository, revision and file, with the file's `sha256:` digest.
 **[MODEL-K12] Context per use.** Each use has one context length; `code` and
 `chat` are at least 32,768 tokens.
 
+**[MODEL-K13] Representations of one file.** Rulings 2026-11-22 §2 (Store
+and catalogue). An entry names one file by its decoded digest, and the
+catalogue MAY list the forms of that file it vouches for in the optional
+`representations`, at most four. Each carries its kind, `plain` or
+`oa-archive`, its own bytes `digest` and `size`, and for an archive the
+`entry` holding the file and the unit `encodings` it uses beside `stored`
+(provider kit INF-MP6). A `plain` representation's digest and size MUST be
+the entry's `digest` and the catalogue entry's file size; an archive's digest MUST differ from
+it. The entry's `digest` stays the decoded file's: fit, router aliases and
+rights see one model file, and the person sees one model. An absent list
+says the file is plain. A reader MUST pass over a representation whose
+kind it does not know, and the loader's `modelpack.ChooseRepresentation` is the rule:
+an archive a source can serve, then the plain file. A package whose bytes
+match a digest listed here is admitted as vouched (INF-MP13). On this
+machine, OA's own catalogue of what it holds keeps the same words
+(INF-MP16).
+
 An entry whose licence requires an agreement is never listed (DR-16).
 Choosing an entry, downloading it and selecting it are separate public
 operations: Setup downloads through the job service and selects through
 `abstraction.inference/selection-operator@2`.
 
+**[MODEL-K14] Fit for whole-task recipes.** `catalog@1 FitRecipes` returns the
+release catalogue's ranked recipes for a use. A recipe names the model set
+and engine the Router offers as one whole task. The catalogue holds the
+ranked names. The recipe owner supplies the member digests and sizes,
+measured peak and measured presets. Fit compares the peak to this machine's
+free pool and reads Router Offer for `availability`. A served recipe's fit
+still describes this machine. A measured time is returned only for the
+exact requested width, height and frame count, with all three positive.
+
+The account's Storage inventory establishes whether every member digest is
+present as an object in some store or the download archive. The reply
+exposes only the recipe's completeness. It includes no digest, store or
+path. Complete recipes have zero download bytes. Incomplete recipes carry
+the entire pinned set's size. Fit reads no weight files and starts no work.
+The existing Router inventory read grant covers the coarse completeness
+bit. Storage and Download keep their own contracts and rights checks.
+
+The pick is the first complete recipe that fits, then the first complete
+recipe that is slow, then the first recipe that fits. Absent those choices
+there is no pick. A stock workflow enters the ranking only as a declared
+recipe with the same evidence. The authored template defaults to the OA
+recipe when there is a pick and keeps its stock default otherwise.
+
+## A caller inside a box
+
+A caller inside an OA box (identity ID-O1) never makes the service read a
+local file: `Resolve` answers `forbidden` to a boxed caller for a registry
+whose resolver reads local files (`Registry.ReadsLocalFiles`; Ollama's store),
+and resolves every other registry as for any caller (box admission ruling of
+2026-11-23, §3). For every caller, an Ollama name or tag is plain path parts
+below the store: a separator, a drive, a stream, a climb or a name ending in
+a dot or space is refused before any file opens. Tests:
+`TestBoxedCallerCannotSteerOllamaStoreRead`, `TestOllamaNamesStayInTheStore`.
 ## Outcomes
 
 | Outcome | Meaning |
@@ -194,8 +243,7 @@ operations: Setup downloads through the job service and selects through
 
 The service owns no bytes and walks no directories. Stores, holders and what
 a machine already holds are `abstraction.storage/inventory@1`'s, composed by
-the runtime over its declared sources. The Go package's `Inventory()` was
-removed the same way; see [HISTORY.md](HISTORY.md).
+the runtime over its declared sources.
 
 Go clients accept a fresh context per call and preserve default reuse. Calls
 use a five-second default wait and a 1 MiB frame limit. The host bounds each
@@ -225,7 +273,7 @@ review 23, option (a), 2026-10-31).
 - **`manifest@1` served.** The wire and generated clients exist; no server
   registers it, and `ModelManifest.Resolve` answers from no runtime.
 - **A Python conformance record.** Python resolves `resolver@1` through the
-  facade's `Machine().resolve_model`, which carries the shared facade
+  facade's `Machine().resolve_model_resolver`, which carries the shared facade
   transport; no Python model lookup run is recorded.
 - **The remote form.** An application reaching this service on another
   machine's runtime has no binding. A resolved request is portable by

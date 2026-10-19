@@ -15,11 +15,8 @@ import (
 type Ref = wire.Ref
 type LookupResult = wire.LookupResult
 type FitResult = wire.FitResult
+type RecipeFitResult = wire.RecipeFitResult
 type Client struct{ transport listen.FrameClient }
-
-func New(endpoint string) *Client {
-	return NewWithTransport(listen.FrameClient{Endpoint: endpoint})
-}
 
 // NewWithTransport retains the caller's endpoint, server trust and waiting limits.
 func NewWithTransport(transport listen.FrameClient) *Client {
@@ -62,6 +59,27 @@ func (c *Client) FitContext(ctx context.Context, use CatalogUse) (FitResult, err
 	}
 	if r.Outcome != FitOutcomeFitted && (r.CatalogVersion != "" || r.PoolBytes != 0 || len(r.Entries) != 0) {
 		return FitResult{}, errors.New("model: inconsistent fit result")
+	}
+	return r, nil
+}
+
+// FitRecipes ranks whole-task recipes for the selected use.
+func (c *Client) FitRecipes(use CatalogUse, width, height, frames int64) (RecipeFitResult, error) {
+	return c.FitRecipesContext(context.Background(), use, width, height, frames)
+}
+
+// FitRecipesContext retains the caller's wait budget for this ranking.
+func (c *Client) FitRecipesContext(ctx context.Context, use CatalogUse, width, height, frames int64) (RecipeFitResult, error) {
+	if err := ctx.Err(); err != nil {
+		return RecipeFitResult{}, err
+	}
+	r, err := wire.NewModelCatalogClient(c.transport.WithContext(ctx)).FitRecipes(use, width, height, frames)
+	if err != nil {
+		return RecipeFitResult{}, err
+	}
+	if r.Outcome != FitOutcomeFitted && (r.CatalogVersion != "" || r.PoolBytes != 0 || len(r.Recipes) != 0 || r.Pick != nil) ||
+		r.Pick != nil && (*r.Pick < 0 || *r.Pick >= int64(len(r.Recipes))) {
+		return RecipeFitResult{}, errors.New("model: inconsistent recipe fit result")
 	}
 	return r, nil
 }

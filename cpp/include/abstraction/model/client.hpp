@@ -37,9 +37,6 @@ class Client : public api::ModelResolver {
 public:
     explicit Client(std::string endpoint) : endpoint_(std::move(endpoint)) {}
     Client(std::string endpoint, ipc::Deadline deadline) : endpoint_(std::move(endpoint)), deadline_(deadline) {}
-    Client with_deadline(ipc::Deadline deadline) const {
-        auto scoped = *this; scoped.deadline_ = deadline; return scoped;
-    }
     Client with_server_expectation(std::optional<ipc::ServerExpectation> server) const {auto copy=*this;copy.server_=std::move(server);return copy;}
  Client with_cancellation(ipc::CancellationToken cancellation) const {
         auto scoped = *this; scoped.cancellation_ = std::move(cancellation); return scoped;

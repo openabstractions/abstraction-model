@@ -8,6 +8,10 @@ import "time"
 
 import "runtime/debug"
 
+import "log/slog"
+
+import "context"
+
 type Raw = string
 
 func escByte(out []byte, c byte) []byte {
@@ -790,6 +794,33 @@ func (v FitOutcome) Known() bool {
 	return ok
 }
 
+// RepresentationKind is an open vocabulary: a reader keeps a word it has never heard, so
+// a value may be none of the constants below. RepresentationKind(word) and string(v)
+// convert between the raw word and the vocabulary.
+type RepresentationKind string
+
+const (
+	RepresentationKindPlain     RepresentationKind = "plain"
+	RepresentationKindOAArchive RepresentationKind = "oa-archive"
+)
+
+// RepresentationKindValues returns every member of RepresentationKind in declaration order, in a new slice.
+func RepresentationKindValues() []RepresentationKind {
+	return []RepresentationKind{RepresentationKindPlain, RepresentationKindOAArchive}
+}
+
+// IsKnown reports whether v is a declared member of RepresentationKind.
+func (v RepresentationKind) IsKnown() bool { return v.Known() }
+
+// Known reports whether v is a member of RepresentationKind.
+func (v RepresentationKind) Known() bool {
+	switch v {
+	case RepresentationKindPlain, RepresentationKindOAArchive:
+		return true
+	}
+	return false
+}
+
 // ServiceErrorCode is an open vocabulary: a reader keeps a word it has never heard, so
 // a value may be none of the constants below. ServiceErrorCode(word) and string(v)
 // convert between the raw word and the vocabulary.
@@ -802,11 +833,12 @@ const (
 	ServiceErrorCodeUnknownService ServiceErrorCode = "unknown_service"
 	ServiceErrorCodeUnknownMethod  ServiceErrorCode = "unknown_method"
 	ServiceErrorCodeWrongMode      ServiceErrorCode = "wrong_mode"
+	ServiceErrorCodeInternal       ServiceErrorCode = "internal"
 )
 
 // ServiceErrorCodeValues returns every member of ServiceErrorCode in declaration order, in a new slice.
 func ServiceErrorCodeValues() []ServiceErrorCode {
-	return []ServiceErrorCode{ServiceErrorCodeHandlerError, ServiceErrorCodeInvalidResult, ServiceErrorCodeUnknownVersion, ServiceErrorCodeUnknownService, ServiceErrorCodeUnknownMethod, ServiceErrorCodeWrongMode}
+	return []ServiceErrorCode{ServiceErrorCodeHandlerError, ServiceErrorCodeInvalidResult, ServiceErrorCodeUnknownVersion, ServiceErrorCodeUnknownService, ServiceErrorCodeUnknownMethod, ServiceErrorCodeWrongMode, ServiceErrorCodeInternal}
 }
 
 // IsKnown reports whether v is a declared member of ServiceErrorCode.
@@ -815,7 +847,7 @@ func (v ServiceErrorCode) IsKnown() bool { return v.Known() }
 // Known reports whether v is a member of ServiceErrorCode.
 func (v ServiceErrorCode) Known() bool {
 	switch v {
-	case ServiceErrorCodeHandlerError, ServiceErrorCodeInvalidResult, ServiceErrorCodeUnknownVersion, ServiceErrorCodeUnknownService, ServiceErrorCodeUnknownMethod, ServiceErrorCodeWrongMode:
+	case ServiceErrorCodeHandlerError, ServiceErrorCodeInvalidResult, ServiceErrorCodeUnknownVersion, ServiceErrorCodeUnknownService, ServiceErrorCodeUnknownMethod, ServiceErrorCodeWrongMode, ServiceErrorCodeInternal:
 		return true
 	}
 	return false
@@ -1446,6 +1478,20 @@ type ManifestResult struct {
 	ResolvedRevision string
 }
 
+// One representation of a catalogue entry's file. digest (sha256:<hex>) and
+// size are the representation's own bytes; a plain representation's digest is
+// the entry's digest. For oa-archive, entry is the zip entry name inside the
+// archive that holds the file, never a path, and encodings the unit encodings
+// it uses beside stored. The entry's digest stays the decoded file's: fit,
+// router aliases and rights see one model file.
+type Representation struct {
+	Kind      RepresentationKind
+	Digest    string
+	Size      int64
+	Entry     string
+	Encodings []string
+}
+
 // One ranked catalogue entry for the asked use. title is the catalogue's
 // display name. family is the model family a runtime's router names. need_bytes
 // is size plus the KV cache at context plus the recorded startup residual plus
@@ -1457,35 +1503,77 @@ type ManifestResult struct {
 // names the paired runtime that serves the entry otherwise; it is empty for
 // download. download_bytes is 0 when served. license is an SPDX license
 // expression. source and digest (sha256:<hex>) name the one file to fetch
-// (MODEL-K4); a source is never a path.
+// (MODEL-K4); a source is never a path. representations, when present, lists
+// the forms the catalogue vouches for of that one file (MODEL-K13); absent, the
+// file is plain.
 type FitEntry struct {
-	Title         string
-	Family        string
-	Fit           Fit
-	Availability  Availability
-	Machine       string
-	DownloadBytes int64
-	NeedBytes     int64
-	Context       int64
-	License       string
-	Source        Ref
-	Digest        string
+	Title           string
+	Family          string
+	Fit             Fit
+	Availability    Availability
+	Machine         string
+	DownloadBytes   int64
+	NeedBytes       int64
+	Context         int64
+	License         string
+	Source          Ref
+	Digest          string
+	Representations []Representation
 }
 
 // fitted carries the catalogue version and every entry of the use in rank
-// order, strongest first; the first entry that fits or is served is the pick.
-// pool_bytes is what a new card:0 lease could take now without a yield: the
-// lease book's free amount (RES-L2), net of measured use and the unoccupied
-// part of every live lease. A card carved from memory, or one the instrument
-// cannot read, takes the machine's memory pool. Every other outcome carries an
-// empty version, a zero pool and no entries. invalid is a use the catalogue
-// does not list; unavailable is a pool or offer read that could not answer;
-// forbidden is a receiving boundary or policy refusal.
+// order, strongest first. pick is the index of the first entry in rank order
+// that this machine serves or that fits here, and smallest the index of the
+// entry this machine could run with the least need; an entry a paired runtime
+// serves is neither. Each is absent when there is none. pool_bytes is what a
+// new card:0 lease could take now without a yield: the lease book's free amount
+// (RES-L2), net of measured use and the unoccupied part of every live lease. A
+// card carved from memory, or one the instrument cannot read, takes the
+// machine's memory pool. Every other outcome carries an empty version, a zero
+// pool and no entries. invalid is a use the catalogue does not list;
+// unavailable is a pool or offer read that could not answer; forbidden is a
+// receiving boundary or policy refusal.
 type FitResult struct {
 	Outcome        FitOutcome
 	CatalogVersion string
 	PoolBytes      int64
 	Entries        []FitEntry
+	Pick           *int64
+	Smallest       *int64
+}
+
+// One ranked whole-task recipe for the asked use: a model set and engine that
+// run the task together. recipe is the name a runtime's router offers for it,
+// and title its display name. fit and availability follow MODEL-K2 with
+// need_bytes the recipe's measured peak. complete is true when the storage
+// inventory records every member file of the recipe in some store of this
+// computer or its download archive; it names no file, store or path.
+// download_bytes is 0 when complete and the members' total size otherwise.
+// estimate_seconds is present only when the asked width, height and frames
+// equal a preset the recipe's owner measured on its reviewed engine, and is
+// that measured time; any other shape omits it.
+type RecipeFit struct {
+	Recipe          string
+	Title           string
+	Fit             Fit
+	Availability    Availability
+	NeedBytes       int64
+	DownloadBytes   int64
+	Complete        bool
+	EstimateSeconds *int64
+}
+
+// fitted carries the catalogue version and every recipe the catalogue lists for
+// the use, in catalogue rank order. pick is the index of the first recipe that
+// is complete and fits, else the first that is complete and slow, else the
+// first that fits; absent when there is none. Other outcomes carry an empty
+// version, a zero pool and no recipes, as FitResult does.
+type RecipeFitResult struct {
+	Outcome        FitOutcome
+	CatalogVersion string
+	PoolBytes      int64
+	Recipes        []RecipeFit
+	Pick           *int64
 }
 
 // The one refusal record every OA service carries beside a refusing outcome
@@ -1575,11 +1663,19 @@ type oaModelCatalogFitArguments struct {
 	Use CatalogUse
 }
 
+type oaModelCatalogFitRecipesArguments struct {
+	Use    CatalogUse
+	Width  int64
+	Height int64
+	Frames int64
+}
+
 type oaServiceFrame struct {
 	Version   int32
 	Service   string
 	Method    string
 	Arguments Raw
+	TimeoutMs *int64
 }
 
 type oaServiceReply struct {
@@ -1605,6 +1701,10 @@ type oaModelManifestResolveResult struct {
 
 type oaModelCatalogFitResult struct {
 	Value FitResult
+}
+
+type oaModelCatalogFitRecipesResult struct {
+	Value RecipeFitResult
 }
 
 func encRef(out []byte, v *Ref, depth int) []byte {
@@ -1703,6 +1803,77 @@ func encManifestResult(out []byte, v *ManifestResult, depth int) []byte {
 	return append(out, '}')
 }
 
+func encRepresentation(out []byte, v *Representation, depth int) []byte {
+	if n := len(v.Digest); n < 1 || n > 135 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for i := 0; i < len(v.Digest); i++ {
+		if c := v.Digest[i]; !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == ':' || c == '_' || c == '.' || c == '-') {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if n := len(v.Entry); n > 256 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Entry {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if n := len(v.Encodings); n > 8 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, oaElement := range v.Encodings {
+		if n := len(oaElement); n < 1 || n > 32 {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	for _, oaElement := range v.Encodings {
+		for i := 0; i < len(oaElement); i++ {
+			if c := oaElement[i]; !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == ':' || c == '_' || c == '.' || c == '-') {
+				panic(&Refusal{Word: "bad_value", Offset: 0})
+			}
+		}
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "kind")
+	out = append(out, ':', ' ')
+	out = esc(out, string(v.Kind))
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "digest")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Digest)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "size")
+	out = append(out, ':', ' ')
+	out = num(out, v.Size)
+	if v.Entry != "" {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "entry")
+		out = append(out, ':', ' ')
+		out = esc(out, v.Entry)
+	}
+	if len(v.Encodings) != 0 {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "encodings")
+		out = append(out, ':', ' ')
+		out = strs(out, v.Encodings, depth+1)
+	}
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
 func encFitEntry(out []byte, v *FitEntry, depth int) []byte {
 	if n := len(v.Title); n < 1 || n > 64 {
 		panic(&Refusal{Word: "bad_value", Offset: 0})
@@ -1717,6 +1888,9 @@ func encFitEntry(out []byte, v *FitEntry, depth int) []byte {
 		panic(&Refusal{Word: "bad_value", Offset: 0})
 	}
 	if n := len(v.Digest); n > 71 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if n := len(v.Representations); n > 4 {
 		panic(&Refusal{Word: "bad_value", Offset: 0})
 	}
 	if !(v.Availability).Known() {
@@ -1788,6 +1962,14 @@ func encFitEntry(out []byte, v *FitEntry, depth int) []byte {
 	out = esc(out, "digest")
 	out = append(out, ':', ' ')
 	out = esc(out, v.Digest)
+	if len(v.Representations) != 0 {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "representations")
+		out = append(out, ':', ' ')
+		out = encList(out, v.Representations, depth+1, encRepresentation)
+	}
 	out = append(out, '\n')
 	out = pad(out, depth)
 	return append(out, '}')
@@ -1827,6 +2009,154 @@ func encFitResult(out []byte, v *FitResult, depth int) []byte {
 	out = esc(out, "entries")
 	out = append(out, ':', ' ')
 	out = encList(out, v.Entries, depth+1, encFitEntry)
+	if v.Pick != nil {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "pick")
+		out = append(out, ':', ' ')
+		out = num(out, *v.Pick)
+	}
+	if v.Smallest != nil {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "smallest")
+		out = append(out, ':', ' ')
+		out = num(out, *v.Smallest)
+	}
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encRecipeFit(out []byte, v *RecipeFit, depth int) []byte {
+	if n := len(v.Recipe); n < 1 || n > 128 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Recipe {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if n := len(v.Title); n < 1 || n > 64 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if v.NeedBytes < 0 || v.NeedBytes > 9223372036854775807 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if v.DownloadBytes < 0 || v.DownloadBytes > 9223372036854775807 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if v.EstimateSeconds != nil {
+		if *v.EstimateSeconds < 1 || *v.EstimateSeconds > 9223372036854775807 {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if !(v.Availability).Known() {
+		panic(&Refusal{Word: "bad_enum", Offset: 0})
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "recipe")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Recipe)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "title")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Title)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "fit")
+	out = append(out, ':', ' ')
+	out = esc(out, string(v.Fit))
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "availability")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Availability.String())
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "need_bytes")
+	out = append(out, ':', ' ')
+	out = num(out, v.NeedBytes)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "download_bytes")
+	out = append(out, ':', ' ')
+	out = num(out, v.DownloadBytes)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "complete")
+	out = append(out, ':', ' ')
+	if v.Complete {
+		out = append(out, 't', 'r', 'u', 'e')
+	} else {
+		out = append(out, 'f', 'a', 'l', 's', 'e')
+	}
+	if v.EstimateSeconds != nil {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "estimate_seconds")
+		out = append(out, ':', ' ')
+		out = num(out, *v.EstimateSeconds)
+	}
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encRecipeFitResult(out []byte, v *RecipeFitResult, depth int) []byte {
+	if n := len(v.CatalogVersion); n > 32 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if n := len(v.Recipes); n > 64 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if !(v.Outcome).Known() {
+		panic(&Refusal{Word: "bad_enum", Offset: 0})
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "outcome")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Outcome.String())
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "catalog_version")
+	out = append(out, ':', ' ')
+	out = esc(out, v.CatalogVersion)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "pool_bytes")
+	out = append(out, ':', ' ')
+	out = num(out, v.PoolBytes)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "recipes")
+	out = append(out, ':', ' ')
+	out = encList(out, v.Recipes, depth+1, encRecipeFit)
+	if v.Pick != nil {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "pick")
+		out = append(out, ':', ' ')
+		out = num(out, *v.Pick)
+	}
 	out = append(out, '\n')
 	out = pad(out, depth)
 	return append(out, '}')
@@ -2221,6 +2551,48 @@ func encOAModelCatalogFitArguments(out []byte, v *oaModelCatalogFitArguments, de
 	return append(out, '}')
 }
 
+func encOAModelCatalogFitRecipesArguments(out []byte, v *oaModelCatalogFitRecipesArguments, depth int) []byte {
+	if v.Width < 0 || v.Width > 16384 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if v.Height < 0 || v.Height > 16384 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if v.Frames < 0 || v.Frames > 1000000 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if !(v.Use).Known() {
+		panic(&Refusal{Word: "bad_enum", Offset: 0})
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "use")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Use.String())
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "width")
+	out = append(out, ':', ' ')
+	out = num(out, v.Width)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "height")
+	out = append(out, ':', ' ')
+	out = num(out, v.Height)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "frames")
+	out = append(out, ':', ' ')
+	out = num(out, v.Frames)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
 func encOAServiceFrame(out []byte, v *oaServiceFrame, depth int) []byte {
 	out = append(out, '{')
 	out = append(out, '\n')
@@ -2246,6 +2618,14 @@ func encOAServiceFrame(out []byte, v *oaServiceFrame, depth int) []byte {
 	out = esc(out, "arguments")
 	out = append(out, ':', ' ')
 	out = append(out, v.Arguments...)
+	if v.TimeoutMs != nil {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "timeout_ms")
+		out = append(out, ':', ' ')
+		out = num(out, *v.TimeoutMs)
+	}
 	out = append(out, '\n')
 	out = pad(out, depth)
 	return append(out, '}')
@@ -2340,6 +2720,18 @@ func encOAModelCatalogFitResult(out []byte, v *oaModelCatalogFitResult, depth in
 	out = esc(out, "value")
 	out = append(out, ':', ' ')
 	out = encFitResult(out, &v.Value, depth+1)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOAModelCatalogFitRecipesResult(out []byte, v *oaModelCatalogFitRecipesResult, depth int) []byte {
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "value")
+	out = append(out, ':', ' ')
+	out = encRecipeFitResult(out, &v.Value, depth+1)
 	out = append(out, '\n')
 	out = pad(out, depth)
 	return append(out, '}')
@@ -3441,6 +3833,146 @@ func (r *reader) decodeManifestResult() (*ManifestResult, error) {
 	return v, nil
 }
 
+func (r *reader) decodeRepresentation() (*Representation, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &Representation{}
+	var unknownKeys map[string]bool
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "kind":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Kind = RepresentationKind(x)
+			case "digest":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Digest = x
+			case "size":
+				if seen&4 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 4
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.Size = x
+			case "entry":
+				if seen&8 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 8
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Entry = x
+			case "encodings":
+				if seen&16 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 16
+				x, err := r.strList()
+				if err != nil {
+					return nil, err
+				}
+				v.Encodings = x
+			default:
+				if unknownKeys[key] {
+					return nil, r.refuse("duplicate_key")
+				}
+				if unknownKeys == nil {
+					unknownKeys = map[string]bool{}
+				}
+				unknownKeys[key] = true
+				if err := r.skipValue(); err != nil {
+					return nil, err
+				}
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&7 != 7 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Digest); n < 1 || n > 135 {
+		return nil, r.refuse("bad_value")
+	}
+	for i := 0; i < len(v.Digest); i++ {
+		if c := v.Digest[i]; !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == ':' || c == '_' || c == '.' || c == '-') {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if n := len(v.Entry); n > 256 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Entry {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if n := len(v.Encodings); n > 8 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, oaElement := range v.Encodings {
+		if n := len(oaElement); n < 1 || n > 32 {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	for _, oaElement := range v.Encodings {
+		for i := 0; i < len(oaElement); i++ {
+			if c := oaElement[i]; !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == ':' || c == '_' || c == '.' || c == '-') {
+				return nil, r.refuse("bad_value")
+			}
+		}
+	}
+	return v, nil
+}
+
 func (r *reader) decodeFitEntry() (*FitEntry, error) {
 	if r.at() != '{' {
 		return nil, r.refuse("wrong_type")
@@ -3584,6 +4116,16 @@ func (r *reader) decodeFitEntry() (*FitEntry, error) {
 					return nil, err
 				}
 				v.Digest = x
+			case "representations":
+				if seen&2048 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2048
+				x, err := decodeList(r, (*reader).decodeRepresentation)
+				if err != nil {
+					return nil, err
+				}
+				v.Representations = x
 			default:
 				if unknownKeys[key] {
 					return nil, r.refuse("duplicate_key")
@@ -3624,6 +4166,9 @@ func (r *reader) decodeFitEntry() (*FitEntry, error) {
 		return nil, r.refuse("bad_value")
 	}
 	if n := len(v.Digest); n > 71 {
+		return nil, r.refuse("bad_value")
+	}
+	if n := len(v.Representations); n > 4 {
 		return nil, r.refuse("bad_value")
 	}
 	if !(v.Availability).Known() {
@@ -3705,6 +4250,26 @@ func (r *reader) decodeFitResult() (*FitResult, error) {
 					return nil, err
 				}
 				v.Entries = x
+			case "pick":
+				if seen&16 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 16
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.Pick = &x
+			case "smallest":
+				if seen&32 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 32
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.Smallest = &x
 			default:
 				if unknownKeys[key] {
 					return nil, r.refuse("duplicate_key")
@@ -3736,6 +4301,296 @@ func (r *reader) decodeFitResult() (*FitResult, error) {
 		return nil, r.refuse("bad_value")
 	}
 	if n := len(v.Entries); n > 64 {
+		return nil, r.refuse("bad_value")
+	}
+	if !(v.Outcome).Known() {
+		return nil, r.refuse("bad_enum")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeRecipeFit() (*RecipeFit, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &RecipeFit{}
+	var unknownKeys map[string]bool
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "recipe":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Recipe = x
+			case "title":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Title = x
+			case "fit":
+				if seen&4 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 4
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Fit = Fit(x)
+			case "availability":
+				if seen&8 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 8
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				word, ok := ParseAvailability(x)
+				if !ok {
+					return nil, r.refuse("bad_enum")
+				}
+				v.Availability = word
+			case "need_bytes":
+				if seen&16 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 16
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.NeedBytes = x
+			case "download_bytes":
+				if seen&32 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 32
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.DownloadBytes = x
+			case "complete":
+				if seen&64 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 64
+				x, err := r.boolean()
+				if err != nil {
+					return nil, err
+				}
+				v.Complete = x
+			case "estimate_seconds":
+				if seen&128 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 128
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.EstimateSeconds = &x
+			default:
+				if unknownKeys[key] {
+					return nil, r.refuse("duplicate_key")
+				}
+				if unknownKeys == nil {
+					unknownKeys = map[string]bool{}
+				}
+				unknownKeys[key] = true
+				if err := r.skipValue(); err != nil {
+					return nil, err
+				}
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&127 != 127 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Recipe); n < 1 || n > 128 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Recipe {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if n := len(v.Title); n < 1 || n > 64 {
+		return nil, r.refuse("bad_value")
+	}
+	if v.NeedBytes < 0 || v.NeedBytes > 9223372036854775807 {
+		return nil, r.refuse("bad_value")
+	}
+	if v.DownloadBytes < 0 || v.DownloadBytes > 9223372036854775807 {
+		return nil, r.refuse("bad_value")
+	}
+	if v.EstimateSeconds != nil {
+		if *v.EstimateSeconds < 1 || *v.EstimateSeconds > 9223372036854775807 {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if !(v.Availability).Known() {
+		return nil, r.refuse("bad_enum")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeRecipeFitResult() (*RecipeFitResult, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &RecipeFitResult{}
+	var unknownKeys map[string]bool
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "outcome":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				word, ok := ParseFitOutcome(x)
+				if !ok {
+					return nil, r.refuse("bad_enum")
+				}
+				v.Outcome = word
+			case "catalog_version":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.CatalogVersion = x
+			case "pool_bytes":
+				if seen&4 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 4
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.PoolBytes = x
+			case "recipes":
+				if seen&8 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 8
+				x, err := decodeList(r, (*reader).decodeRecipeFit)
+				if err != nil {
+					return nil, err
+				}
+				v.Recipes = x
+			case "pick":
+				if seen&16 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 16
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.Pick = &x
+			default:
+				if unknownKeys[key] {
+					return nil, r.refuse("duplicate_key")
+				}
+				if unknownKeys == nil {
+					unknownKeys = map[string]bool{}
+				}
+				unknownKeys[key] = true
+				if err := r.skipValue(); err != nil {
+					return nil, err
+				}
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&15 != 15 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.CatalogVersion); n > 32 {
+		return nil, r.refuse("bad_value")
+	}
+	if n := len(v.Recipes); n > 64 {
 		return nil, r.refuse("bad_value")
 	}
 	if !(v.Outcome).Known() {
@@ -4628,6 +5483,111 @@ func (r *reader) decodeOAModelCatalogFitArguments() (*oaModelCatalogFitArguments
 	return v, nil
 }
 
+func (r *reader) decodeOAModelCatalogFitRecipesArguments() (*oaModelCatalogFitRecipesArguments, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaModelCatalogFitRecipesArguments{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "use":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				word, ok := ParseCatalogUse(x)
+				if !ok {
+					return nil, r.refuse("bad_enum")
+				}
+				v.Use = word
+			case "width":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.Width = x
+			case "height":
+				if seen&4 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 4
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.Height = x
+			case "frames":
+				if seen&8 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 8
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.Frames = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&15 != 15 {
+		return nil, r.refuse("missing_field")
+	}
+	if v.Width < 0 || v.Width > 16384 {
+		return nil, r.refuse("bad_value")
+	}
+	if v.Height < 0 || v.Height > 16384 {
+		return nil, r.refuse("bad_value")
+	}
+	if v.Frames < 0 || v.Frames > 1000000 {
+		return nil, r.refuse("bad_value")
+	}
+	if !(v.Use).Known() {
+		return nil, r.refuse("bad_enum")
+	}
+	return v, nil
+}
+
 func (r *reader) decodeOAServiceFrame() (*oaServiceFrame, error) {
 	if r.at() != '{' {
 		return nil, r.refuse("wrong_type")
@@ -4696,6 +5656,16 @@ func (r *reader) decodeOAServiceFrame() (*oaServiceFrame, error) {
 					return nil, err
 				}
 				v.Arguments = x
+			case "timeout_ms":
+				if seen&16 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 16
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.TimeoutMs = &x
 			default:
 				return nil, r.refuse("unknown_field")
 			}
@@ -5062,6 +6032,65 @@ func (r *reader) decodeOAModelCatalogFitResult() (*oaModelCatalogFitResult, erro
 	return v, nil
 }
 
+func (r *reader) decodeOAModelCatalogFitRecipesResult() (*oaModelCatalogFitRecipesResult, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaModelCatalogFitRecipesResult{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "value":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeRecipeFitResult()
+				if err != nil {
+					return nil, err
+				}
+				v.Value = *x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
 func Decode(in []byte) (*Ref, error) {
 	r := &reader{buf: in}
 	r.ws()
@@ -5111,6 +6140,13 @@ func ToJSON(v any) (out []byte, err error) {
 			return nil, &Refusal{Word: "wrong_type"}
 		}
 		return encManifestResult(nil, v, 0), nil
+	case Representation:
+		return encRepresentation(nil, &v, 0), nil
+	case *Representation:
+		if v == nil {
+			return nil, &Refusal{Word: "wrong_type"}
+		}
+		return encRepresentation(nil, v, 0), nil
 	case FitEntry:
 		return encFitEntry(nil, &v, 0), nil
 	case *FitEntry:
@@ -5125,6 +6161,20 @@ func ToJSON(v any) (out []byte, err error) {
 			return nil, &Refusal{Word: "wrong_type"}
 		}
 		return encFitResult(nil, v, 0), nil
+	case RecipeFit:
+		return encRecipeFit(nil, &v, 0), nil
+	case *RecipeFit:
+		if v == nil {
+			return nil, &Refusal{Word: "wrong_type"}
+		}
+		return encRecipeFit(nil, v, 0), nil
+	case RecipeFitResult:
+		return encRecipeFitResult(nil, &v, 0), nil
+	case *RecipeFitResult:
+		if v == nil {
+			return nil, &Refusal{Word: "wrong_type"}
+		}
+		return encRecipeFitResult(nil, v, 0), nil
 	case EndpointRefusalDetail:
 		return encEndpointRefusalDetail(nil, &v, 0), nil
 	case *EndpointRefusalDetail:
@@ -5212,6 +6262,20 @@ func FromJSON(data []byte, v any) error {
 		}
 		*p = *x
 		return nil
+	case *Representation:
+		if p == nil {
+			return &Refusal{Word: "wrong_type"}
+		}
+		x, err := r.decodeRepresentation()
+		if err != nil {
+			return err
+		}
+		r.ws()
+		if r.pos < len(r.buf) {
+			return r.refuse("trailing_bytes")
+		}
+		*p = *x
+		return nil
 	case *FitEntry:
 		if p == nil {
 			return &Refusal{Word: "wrong_type"}
@@ -5231,6 +6295,34 @@ func FromJSON(data []byte, v any) error {
 			return &Refusal{Word: "wrong_type"}
 		}
 		x, err := r.decodeFitResult()
+		if err != nil {
+			return err
+		}
+		r.ws()
+		if r.pos < len(r.buf) {
+			return r.refuse("trailing_bytes")
+		}
+		*p = *x
+		return nil
+	case *RecipeFit:
+		if p == nil {
+			return &Refusal{Word: "wrong_type"}
+		}
+		x, err := r.decodeRecipeFit()
+		if err != nil {
+			return err
+		}
+		r.ws()
+		if r.pos < len(r.buf) {
+			return r.refuse("trailing_bytes")
+		}
+		*p = *x
+		return nil
+	case *RecipeFitResult:
+		if p == nil {
+			return &Refusal{Word: "wrong_type"}
+		}
+		x, err := r.decodeRecipeFitResult()
 		if err != nil {
 			return err
 		}
@@ -5349,6 +6441,93 @@ func servicePayload(frame []byte) (*oaServiceFrame, error) {
 	return v, nil
 }
 
+// CallContext is the context a handler of frame runs under: parent, the
+// transport's call context, which ends when the caller's connection closes,
+// ending also when the caller's remaining time the envelope carries runs out
+// (timeout_ms, abstraction-ipc IPC-A1). A frame without timeout_ms keeps
+// parent's own deadline, the server's documented default.
+func CallContext(parent context.Context, frame []byte) (context.Context, context.CancelFunc) {
+	v, err := servicePayload(frame)
+	if err != nil {
+		return context.WithCancel(parent)
+	}
+	return callContext(parent, v)
+}
+
+// maxTimeoutMs is 100 years: a timeout_ms above it reads as absent (IPC-A1).
+const maxTimeoutMs = int64(100 * 365 * 24 * 3600 * 1000)
+
+func callContext(parent context.Context, v *oaServiceFrame) (context.Context, context.CancelFunc) {
+	if v.TimeoutMs == nil || *v.TimeoutMs > maxTimeoutMs {
+		return context.WithCancel(parent)
+	}
+	ms := *v.TimeoutMs
+	if ms < 0 {
+		ms = 0
+	}
+	return context.WithTimeout(parent, time.Duration(ms)*time.Millisecond)
+}
+
+// RetimedFrame is frame with its timeout_ms set to timeoutMs, or removed when
+// timeoutMs is nil, for a relay that forwards a frame it received
+// (abstraction-ipc IPC-D2): the remainder to a peer that reads it, nothing to
+// one that did not advertise it (IPC-S6).
+func RetimedFrame(frame []byte, timeoutMs *int64) (out []byte, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if e, ok := p.(*Refusal); ok {
+				out = nil
+				err = e
+			} else {
+				panic(p)
+			}
+		}
+	}()
+	v, err := servicePayload(frame)
+	if err != nil {
+		return nil, err
+	}
+	v.TimeoutMs = timeoutMs
+	out = encOAServiceFrame(nil, v, 0)
+	if _, err = servicePayload(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// exchangeTimed sends a client's frame. A transport whose peer reads
+// timeout_ms (IPC-S6) has it rebuilt with the call's remaining milliseconds
+// when it writes; any other transport sends frame as it is.
+func exchangeTimed(t interface{}, frame []byte, v oaServiceFrame) ([]byte, error) {
+	if x, ok := t.(interface {
+		ExchangeFrameTimed([]byte, func(int64) ([]byte, error)) ([]byte, error)
+	}); ok {
+		return x.ExchangeFrameTimed(frame, func(ms int64) (out []byte, err error) {
+			defer func() {
+				if p := recover(); p != nil {
+					if e, ok := p.(*Refusal); ok {
+						out = nil
+						err = e
+					} else {
+						panic(p)
+					}
+				}
+			}()
+			v.TimeoutMs = &ms
+			out = encOAServiceFrame(nil, &v, 0)
+			if _, err = servicePayload(out); err != nil {
+				return nil, err
+			}
+			return out, nil
+		})
+	}
+	x, ok := t.(interface{ ExchangeFrame([]byte) ([]byte, error) })
+	if !ok {
+		return nil, DispatchError("wrong_mode")
+	}
+	return x.ExchangeFrame(frame)
+}
+
 // ServiceName validates the request envelope and version for routing. The chosen
 // generated dispatcher validates service, method and typed arguments before use.
 func ServiceName(frame []byte) (string, error) {
@@ -5437,13 +6616,13 @@ func serviceReply(v *oaServiceFrame, payload Raw, err error) (frame []byte, outE
 	}()
 	reply := oaServiceReply{Version: 1, Service: v.Service, Method: v.Method, Ok: err == nil, Payload: payload}
 	if err != nil {
-		e := oaServiceError{Code: string(ServiceErrorCodeHandlerError), Message: "handler failed"}
+		e := oaServiceError{Code: string(ServiceErrorCodeInternal), Message: "handler failed"}
 		switch x := err.(type) {
 		case *ServiceError:
 			if x.Code != "" {
 				e.Code = string(x.Code)
+				e.Message = x.Message
 			}
-			e.Message = x.Message
 		case DispatchError:
 			e.Code = string(x)
 			e.Message = ""
@@ -5463,7 +6642,12 @@ func serviceReply(v *oaServiceFrame, payload Raw, err error) (frame []byte, outE
 	return frame, nil
 }
 
-// handlerPanic writes a recovered handler panic and its stack to standard error.
+// handlerPanicSlog is log/slog's handler as this package found it; a program
+// that replaces it receives handler panics (logging LOG-S18).
+var handlerPanicSlog = slog.Default().Handler()
+
+// handlerPanic writes a recovered handler panic and its stack to standard
+// error, and to the program's own slog handler when it installed one.
 func handlerPanic(service, method string, p interface{}) {
 	value := "a value that is neither a string nor an error"
 	func() {
@@ -5477,7 +6661,14 @@ func handlerPanic(service, method string, p interface{}) {
 			value = v.String()
 		}
 	}()
-	print(service, " ", method, ": handler panic: ", value, "\n", string(debug.Stack()))
+	stack := string(debug.Stack())
+	print(service, " ", method, ": handler panic: ", value, "\n", stack)
+	go func() {
+		defer func() { _ = recover() }()
+		if slog.Default().Handler() != handlerPanicSlog {
+			slog.Error("handler panic", "crash.kind", "panic", "crash.source", "dispatcher", "crash.service", service, "crash.method", method, "crash.value", value, "crash.stack", stack)
+		}
+	}()
 }
 
 // EndpointContract is abstraction.facade/endpoint@1, which every dispatcher
@@ -5595,6 +6786,18 @@ func ServeEndpoint(frame []byte, program, version string, services ...ServedServ
 
 // ServeEndpointWithChecks supplies one program-level observation list.
 func ServeEndpointWithChecks(frame []byte, program, version string, checks []EndpointProducerCheck, services ...ServedService) ([]byte, error) {
+	return serveEndpoint(context.Background(), frame, program, version, checks, services...)
+}
+
+// ServeEndpointContext is ServeEndpoint under the transport's call context,
+// which ends when the caller's connection closes. Each service answers
+// through its ExchangeFrameContext, whose handler runs under ctx ending also
+// at the caller's timeout_ms.
+func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error) {
+	return serveEndpoint(ctx, frame, program, version, nil, services...)
+}
+
+func serveEndpoint(ctx context.Context, frame []byte, program, version string, checks []EndpointProducerCheck, services ...ServedService) ([]byte, error) {
 	v, err := servicePayload(frame)
 	if err != nil {
 		return nil, err
@@ -5609,6 +6812,11 @@ func ServeEndpointWithChecks(frame []byte, program, version string, checks []End
 	for _, service := range services {
 		if service.ServiceContract() != v.Service {
 			continue
+		}
+		if exchanger, ok := service.(interface {
+			ExchangeFrameContext(context.Context, []byte) ([]byte, error)
+		}); ok {
+			return exchanger.ExchangeFrameContext(ctx, frame)
 		}
 		if exchanger, ok := service.(interface{ ExchangeFrame([]byte) ([]byte, error) }); ok {
 			return exchanger.ExchangeFrame(frame)
@@ -5689,7 +6897,7 @@ func ServeEndpointRemote(frame []byte, program, version string, admit func(contr
 		defer func() {
 			if p := recover(); p != nil {
 				handlerPanic(v.Service, v.Method+" admission", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}()
 		return admit(v.Service, v.Method, profile)
@@ -5751,6 +6959,63 @@ func RemoteMethodProfile(service interface{}, contract, method string) string {
 	return "local"
 }
 
+// contextTransport sends each frame under one context. A context already done
+// sends nothing; otherwise the frame goes through the transport's
+// ExchangeFrameContext or WriteFrameContext when it has them, as
+// listen.FrameClient does, or its ExchangeFrame or WriteFrame.
+type contextTransport struct {
+	transport interface{}
+	ctx       context.Context
+}
+
+func withContext(transport interface{}, ctx context.Context) contextTransport {
+	if c, ok := transport.(contextTransport); ok {
+		transport = c.transport
+	}
+	return contextTransport{transport: transport, ctx: ctx}
+}
+func (c contextTransport) ExchangeFrame(frame []byte) ([]byte, error) {
+	if err := c.ctx.Err(); err != nil {
+		return nil, err
+	}
+	if t, ok := c.transport.(interface {
+		ExchangeFrameContext(context.Context, []byte) ([]byte, error)
+	}); ok {
+		return t.ExchangeFrameContext(c.ctx, frame)
+	}
+	t, ok := c.transport.(interface{ ExchangeFrame([]byte) ([]byte, error) })
+	if !ok {
+		return nil, DispatchError("wrong_mode")
+	}
+	return t.ExchangeFrame(frame)
+}
+func (c contextTransport) ExchangeFrameTimed(frame []byte, timed func(int64) ([]byte, error)) ([]byte, error) {
+	if err := c.ctx.Err(); err != nil {
+		return nil, err
+	}
+	if t, ok := c.transport.(interface {
+		ExchangeFrameTimedContext(context.Context, []byte, func(int64) ([]byte, error)) ([]byte, error)
+	}); ok {
+		return t.ExchangeFrameTimedContext(c.ctx, frame, timed)
+	}
+	return c.ExchangeFrame(frame)
+}
+func (c contextTransport) WriteFrame(frame []byte) error {
+	if err := c.ctx.Err(); err != nil {
+		return err
+	}
+	if t, ok := c.transport.(interface {
+		WriteFrameContext(context.Context, []byte) error
+	}); ok {
+		return t.WriteFrameContext(c.ctx, frame)
+	}
+	t, ok := c.transport.(interface{ WriteFrame([]byte) error })
+	if !ok {
+		return DispatchError("wrong_mode")
+	}
+	return t.WriteFrame(frame)
+}
+
 type ModelResolver interface {
 	Resolve(ref Ref) (LookupResult, error)
 }
@@ -5763,8 +7028,26 @@ func NewModelResolverClient(t ModelResolverTransport) *ModelResolverClient {
 	return &ModelResolverClient{transport: t}
 }
 
-type ModelResolverDispatcher struct{ Handler ModelResolver }
+type ModelResolverDispatcher struct {
+	Handler ModelResolver
+	// HandlerFor, when set, makes the handler of each call, under a context that
+	// ends when the caller's connection closes or its timeout_ms runs out
+	// (CallContext). It answers in place of Handler.
+	HandlerFor func(ctx context.Context) ModelResolver
+}
 
+func (d *ModelResolverDispatcher) handler(ctx context.Context, v *oaServiceFrame) (ModelResolver, context.CancelFunc) {
+	if d.HandlerFor == nil {
+		return d.Handler, func() {}
+	}
+	ctx, cancel := callContext(ctx, v)
+	return d.HandlerFor(ctx), cancel
+}
+
+// WithContext returns a client that sends each call under ctx.
+func (c *ModelResolverClient) WithContext(ctx context.Context) *ModelResolverClient {
+	return &ModelResolverClient{transport: withContext(c.transport, ctx)}
+}
 func (d *ModelResolverDispatcher) RemoteMethodProfile(contract, method string) (string, bool) {
 	if contract == "abstraction.facade/endpoint@1" && method == "Describe" {
 		return "see", true
@@ -5798,7 +7081,7 @@ func (c *ModelResolverClient) Resolve(ref Ref) (result LookupResult, err error) 
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -5873,7 +7156,16 @@ func (d *ModelResolverDispatcher) WriteFrame(frame []byte) error {
 		return DispatchError("unknown_method")
 	}
 }
+
+// ExchangeFrame answers one request frame outside any transport call.
 func (d *ModelResolverDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
+	return d.ExchangeFrameContext(context.Background(), frame)
+}
+
+// ExchangeFrameContext answers one request frame. ctx is the transport's call
+// context, which ends when the caller's connection closes; HandlerFor's handler
+// runs under it, ending also at the caller's timeout_ms.
+func (d *ModelResolverDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error) {
 	v, err := servicePayload(frame)
 	if err != nil {
 		return nil, err
@@ -5899,13 +7191,15 @@ func (d *ModelResolverDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeResolve(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeResolve(h, args)
 		return serviceReply(v, payload, err)
 	default:
 		return serviceReply(v, "", DispatchError("unknown_method"))
 	}
 }
-func (d *ModelResolverDispatcher) invokeResolve(args *oaModelResolverResolveArguments) (payload Raw, err error) {
+func (d *ModelResolverDispatcher) invokeResolve(h ModelResolver, args *oaModelResolverResolveArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -5913,12 +7207,12 @@ func (d *ModelResolverDispatcher) invokeResolve(args *oaModelResolverResolveArgu
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.model/resolver@1", "Resolve", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result LookupResult
-	result, err = d.Handler.Resolve(args.Ref)
+	result, err = h.Resolve(args.Ref)
 	if err != nil {
 		return
 	}
@@ -5955,8 +7249,26 @@ func NewModelManifestClient(t ModelManifestTransport) *ModelManifestClient {
 	return &ModelManifestClient{transport: t}
 }
 
-type ModelManifestDispatcher struct{ Handler ModelManifest }
+type ModelManifestDispatcher struct {
+	Handler ModelManifest
+	// HandlerFor, when set, makes the handler of each call, under a context that
+	// ends when the caller's connection closes or its timeout_ms runs out
+	// (CallContext). It answers in place of Handler.
+	HandlerFor func(ctx context.Context) ModelManifest
+}
 
+func (d *ModelManifestDispatcher) handler(ctx context.Context, v *oaServiceFrame) (ModelManifest, context.CancelFunc) {
+	if d.HandlerFor == nil {
+		return d.Handler, func() {}
+	}
+	ctx, cancel := callContext(ctx, v)
+	return d.HandlerFor(ctx), cancel
+}
+
+// WithContext returns a client that sends each call under ctx.
+func (c *ModelManifestClient) WithContext(ctx context.Context) *ModelManifestClient {
+	return &ModelManifestClient{transport: withContext(c.transport, ctx)}
+}
 func (d *ModelManifestDispatcher) RemoteMethodProfile(contract, method string) (string, bool) {
 	if contract == "abstraction.facade/endpoint@1" && method == "Describe" {
 		return "see", true
@@ -5990,7 +7302,7 @@ func (c *ModelManifestClient) Resolve(ref Ref) (result ManifestResult, err error
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -6065,7 +7377,16 @@ func (d *ModelManifestDispatcher) WriteFrame(frame []byte) error {
 		return DispatchError("unknown_method")
 	}
 }
+
+// ExchangeFrame answers one request frame outside any transport call.
 func (d *ModelManifestDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
+	return d.ExchangeFrameContext(context.Background(), frame)
+}
+
+// ExchangeFrameContext answers one request frame. ctx is the transport's call
+// context, which ends when the caller's connection closes; HandlerFor's handler
+// runs under it, ending also at the caller's timeout_ms.
+func (d *ModelManifestDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error) {
 	v, err := servicePayload(frame)
 	if err != nil {
 		return nil, err
@@ -6091,13 +7412,15 @@ func (d *ModelManifestDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeResolve(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeResolve(h, args)
 		return serviceReply(v, payload, err)
 	default:
 		return serviceReply(v, "", DispatchError("unknown_method"))
 	}
 }
-func (d *ModelManifestDispatcher) invokeResolve(args *oaModelManifestResolveArguments) (payload Raw, err error) {
+func (d *ModelManifestDispatcher) invokeResolve(h ModelManifest, args *oaModelManifestResolveArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -6105,12 +7428,12 @@ func (d *ModelManifestDispatcher) invokeResolve(args *oaModelManifestResolveArgu
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.model/manifest@1", "Resolve", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result ManifestResult
-	result, err = d.Handler.Resolve(args.Ref)
+	result, err = h.Resolve(args.Ref)
 	if err != nil {
 		return
 	}
@@ -6137,6 +7460,7 @@ func (d *ModelManifestDispatcher) invokeResolve(args *oaModelManifestResolveArgu
 
 type ModelCatalog interface {
 	Fit(use CatalogUse) (FitResult, error)
+	FitRecipes(use CatalogUse, width, height, frames int64) (RecipeFitResult, error)
 }
 type ModelCatalogTransport interface {
 	FrameExchanger
@@ -6147,8 +7471,26 @@ func NewModelCatalogClient(t ModelCatalogTransport) *ModelCatalogClient {
 	return &ModelCatalogClient{transport: t}
 }
 
-type ModelCatalogDispatcher struct{ Handler ModelCatalog }
+type ModelCatalogDispatcher struct {
+	Handler ModelCatalog
+	// HandlerFor, when set, makes the handler of each call, under a context that
+	// ends when the caller's connection closes or its timeout_ms runs out
+	// (CallContext). It answers in place of Handler.
+	HandlerFor func(ctx context.Context) ModelCatalog
+}
 
+func (d *ModelCatalogDispatcher) handler(ctx context.Context, v *oaServiceFrame) (ModelCatalog, context.CancelFunc) {
+	if d.HandlerFor == nil {
+		return d.Handler, func() {}
+	}
+	ctx, cancel := callContext(ctx, v)
+	return d.HandlerFor(ctx), cancel
+}
+
+// WithContext returns a client that sends each call under ctx.
+func (c *ModelCatalogClient) WithContext(ctx context.Context) *ModelCatalogClient {
+	return &ModelCatalogClient{transport: withContext(c.transport, ctx)}
+}
 func (d *ModelCatalogDispatcher) RemoteMethodProfile(contract, method string) (string, bool) {
 	if contract == "abstraction.facade/endpoint@1" && method == "Describe" {
 		return "see", true
@@ -6161,6 +7503,8 @@ func (d *ModelCatalogDispatcher) RemoteMethodProfile(contract, method string) (s
 	}
 	switch method {
 	case "Fit":
+		return "local", true
+	case "FitRecipes":
 		return "local", true
 	}
 	return "local", false
@@ -6182,7 +7526,7 @@ func (c *ModelCatalogClient) Fit(use CatalogUse) (result FitResult, err error) {
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -6195,6 +7539,48 @@ func (c *ModelCatalogClient) Fit(use CatalogUse) (result FitResult, err error) {
 	r.ws()
 	var decoded *oaModelCatalogFitResult
 	decoded, err = r.decodeOAModelCatalogFitResult()
+	if err != nil {
+		return
+	}
+	_ = decoded
+	r.ws()
+	if r.pos != len(r.buf) {
+		err = r.refuse("trailing_bytes")
+		return
+	}
+	result = decoded.Value
+	return
+}
+func (c *ModelCatalogClient) FitRecipes(use CatalogUse, width, height, frames int64) (result RecipeFitResult, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if e, ok := p.(*Refusal); ok {
+				err = e
+			} else {
+				panic(p)
+			}
+		}
+	}()
+	args := oaModelCatalogFitRecipesArguments{Use: use, Width: width, Height: height, Frames: frames}
+	v := oaServiceFrame{Version: 1, Service: "abstraction.model/catalog@1", Method: "FitRecipes", Arguments: Raw(encOAModelCatalogFitRecipesArguments(nil, &args, 1))}
+	frame := encOAServiceFrame(nil, &v, 0)
+	if _, err = servicePayload(frame); err != nil {
+		return
+	}
+	var response []byte
+	response, err = exchangeTimed(c.transport, frame, v)
+	if err != nil {
+		return
+	}
+	var payload Raw
+	payload, err = serviceResponse(response, v.Service, v.Method)
+	if err != nil {
+		return
+	}
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	var decoded *oaModelCatalogFitRecipesResult
+	decoded, err = r.decodeOAModelCatalogFitRecipesResult()
 	if err != nil {
 		return
 	}
@@ -6236,7 +7622,7 @@ func (d *ModelCatalogDispatcher) ServiceContract() string { return "abstraction.
 
 // DescribeServiceDefinitionHash is gen --hash over the canonical service definition.
 func (d *ModelCatalogDispatcher) DescribeServiceDefinitionHash() string {
-	return "sha256:2bdc2f50bad11369d39a3c6a269a85bb7cdc5ead2e529b67d7abb625490b655a"
+	return "sha256:a6cf4fdd2046c707eb896b0a68fb0056d51831b7e03bfa4d6c94e77f9ca3908d"
 }
 func (d *ModelCatalogDispatcher) WriteFrame(frame []byte) error {
 	v, err := servicePayload(frame)
@@ -6249,11 +7635,22 @@ func (d *ModelCatalogDispatcher) WriteFrame(frame []byte) error {
 	switch v.Method {
 	case "Fit":
 		return DispatchError("wrong_mode")
+	case "FitRecipes":
+		return DispatchError("wrong_mode")
 	default:
 		return DispatchError("unknown_method")
 	}
 }
+
+// ExchangeFrame answers one request frame outside any transport call.
 func (d *ModelCatalogDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
+	return d.ExchangeFrameContext(context.Background(), frame)
+}
+
+// ExchangeFrameContext answers one request frame. ctx is the transport's call
+// context, which ends when the caller's connection closes; HandlerFor's handler
+// runs under it, ending also at the caller's timeout_ms.
+func (d *ModelCatalogDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error) {
 	v, err := servicePayload(frame)
 	if err != nil {
 		return nil, err
@@ -6279,13 +7676,30 @@ func (d *ModelCatalogDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeFit(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeFit(h, args)
+		return serviceReply(v, payload, err)
+	case "FitRecipes":
+		r := &reader{buf: []byte(v.Arguments), depth: 1}
+		r.ws()
+		args, err := r.decodeOAModelCatalogFitRecipesArguments()
+		if err != nil {
+			return serviceReply(v, "", err)
+		}
+		r.ws()
+		if r.pos != len(r.buf) {
+			return serviceReply(v, "", r.refuse("trailing_bytes"))
+		}
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeFitRecipes(h, args)
 		return serviceReply(v, payload, err)
 	default:
 		return serviceReply(v, "", DispatchError("unknown_method"))
 	}
 }
-func (d *ModelCatalogDispatcher) invokeFit(args *oaModelCatalogFitArguments) (payload Raw, err error) {
+func (d *ModelCatalogDispatcher) invokeFit(h ModelCatalog, args *oaModelCatalogFitArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -6293,12 +7707,12 @@ func (d *ModelCatalogDispatcher) invokeFit(args *oaModelCatalogFitArguments) (pa
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.model/catalog@1", "Fit", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result FitResult
-	result, err = d.Handler.Fit(args.Use)
+	result, err = h.Fit(args.Use)
 	if err != nil {
 		return
 	}
@@ -6307,6 +7721,39 @@ func (d *ModelCatalogDispatcher) invokeFit(args *oaModelCatalogFitArguments) (pa
 	r := &reader{buf: []byte(payload), depth: 1}
 	r.ws()
 	if _, e := r.decodeOAModelCatalogFitResult(); e != nil {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+		return
+	}
+	r.ws()
+	if r.pos != len(r.buf) {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+	}
+	return
+}
+func (d *ModelCatalogDispatcher) invokeFitRecipes(h ModelCatalog, args *oaModelCatalogFitRecipesArguments) (payload Raw, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			payload = ""
+			if _, ok := p.(*Refusal); ok {
+				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+			} else {
+				handlerPanic("abstraction.model/catalog@1", "FitRecipes", p)
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
+			}
+		}
+	}()
+	var result RecipeFitResult
+	result, err = h.FitRecipes(args.Use, args.Width, args.Height, args.Frames)
+	if err != nil {
+		return
+	}
+	value := oaModelCatalogFitRecipesResult{Value: result}
+	payload = Raw(encOAModelCatalogFitRecipesResult(nil, &value, 1))
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	if _, e := r.decodeOAModelCatalogFitRecipesResult(); e != nil {
 		payload = ""
 		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 		return
@@ -6340,6 +7787,11 @@ func EncodeManifestResultAt(v *ManifestResult,depth int)[]byte{if depth<0||depth
 func EncodeManifestResult(v *ManifestResult)[]byte{return append(EncodeManifestResultAt(v,0),"\n"...)}
 func DecodeManifestResult(in []byte)(*ManifestResult,error){v,n,e:=DecodeManifestResultAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
 
+func DecodeRepresentationAt(in []byte,depth,limit int)(*Representation,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeRepresentation();return v,r.pos,e}
+func EncodeRepresentationAt(v *Representation,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encRepresentation(nil,v,depth);if _,_,e:=DecodeRepresentationAt(out,depth,64);e!=nil{panic(e)};return out}
+func EncodeRepresentation(v *Representation)[]byte{return append(EncodeRepresentationAt(v,0),"\n"...)}
+func DecodeRepresentation(in []byte)(*Representation,error){v,n,e:=DecodeRepresentationAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
+
 func DecodeFitEntryAt(in []byte,depth,limit int)(*FitEntry,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeFitEntry();return v,r.pos,e}
 func EncodeFitEntryAt(v *FitEntry,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encFitEntry(nil,v,depth);if _,_,e:=DecodeFitEntryAt(out,depth,64);e!=nil{panic(e)};return out}
 func EncodeFitEntry(v *FitEntry)[]byte{return append(EncodeFitEntryAt(v,0),"\n"...)}
@@ -6349,3 +7801,13 @@ func DecodeFitResultAt(in []byte,depth,limit int)(*FitResult,int,error){r:=&read
 func EncodeFitResultAt(v *FitResult,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encFitResult(nil,v,depth);if _,_,e:=DecodeFitResultAt(out,depth,64);e!=nil{panic(e)};return out}
 func EncodeFitResult(v *FitResult)[]byte{return append(EncodeFitResultAt(v,0),"\n"...)}
 func DecodeFitResult(in []byte)(*FitResult,error){v,n,e:=DecodeFitResultAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
+
+func DecodeRecipeFitAt(in []byte,depth,limit int)(*RecipeFit,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeRecipeFit();return v,r.pos,e}
+func EncodeRecipeFitAt(v *RecipeFit,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encRecipeFit(nil,v,depth);if _,_,e:=DecodeRecipeFitAt(out,depth,64);e!=nil{panic(e)};return out}
+func EncodeRecipeFit(v *RecipeFit)[]byte{return append(EncodeRecipeFitAt(v,0),"\n"...)}
+func DecodeRecipeFit(in []byte)(*RecipeFit,error){v,n,e:=DecodeRecipeFitAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}
+
+func DecodeRecipeFitResultAt(in []byte,depth,limit int)(*RecipeFitResult,int,error){r:=&reader{buf:in,depth:depth,limit:limit};if depth<0||limit<1{return nil,0,r.refuse("depth_exceeded")};r.ws();v,e:=r.decodeRecipeFitResult();return v,r.pos,e}
+func EncodeRecipeFitResultAt(v *RecipeFitResult,depth int)[]byte{if depth<0||depth>=64{panic(&Refusal{Word:"depth_exceeded"})};out:=encRecipeFitResult(nil,v,depth);if _,_,e:=DecodeRecipeFitResultAt(out,depth,64);e!=nil{panic(e)};return out}
+func EncodeRecipeFitResult(v *RecipeFitResult)[]byte{return append(EncodeRecipeFitResultAt(v,0),"\n"...)}
+func DecodeRecipeFitResult(in []byte)(*RecipeFitResult,error){v,n,e:=DecodeRecipeFitResultAt(in,0,64);if e!=nil{return nil,e};r:=&reader{buf:in,pos:n};r.ws();if r.pos!=len(in){return nil,r.refuse("trailing_bytes")};return v,nil}

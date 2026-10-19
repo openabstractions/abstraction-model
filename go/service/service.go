@@ -183,6 +183,13 @@ func (r *receiver) Resolve(ref wire.Ref) (wire.LookupResult, error) {
 	if !r.authorized() {
 		return wire.LookupResult{Outcome: wire.LookupOutcomeForbidden}, nil
 	}
+	// A boxed caller reads files only through its grants: a registry that
+	// answers from this machine's own files (Ollama's store) would open a
+	// path the caller's reference steers, so it is refused for a box (box
+	// admission ruling §3 condition 3).
+	if r.boxed() && r.host.registry.ReadsLocalFiles(ref.Registry) {
+		return wire.LookupResult{Outcome: wire.LookupOutcomeForbidden}, nil
+	}
 	r.host.lifecycle.Lock()
 	policy, apply := r.host.policy, r.host.apply
 	r.host.lifecycle.Unlock()
@@ -210,6 +217,16 @@ func (r *receiver) Resolve(ref wire.Ref) (wire.LookupResult, error) {
 		})
 	}
 	return lookup(ctx, r.host.registry, ref), nil
+}
+
+// boxed reports whether the caller runs inside an OA box (identity ID-O1).
+func (r *receiver) boxed() bool {
+	p, e := r.call.Peer()
+	if e != nil {
+		return false
+	}
+	_, boxed := identity.BoxSubjectOf(p)
+	return boxed
 }
 
 // subject is the Program-proven account and executable of the rechecked peer.

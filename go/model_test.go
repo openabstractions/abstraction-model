@@ -1,12 +1,12 @@
 package model
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -425,7 +425,9 @@ func TestEndToEndUsesLocalCopyInsteadOfNetwork(t *testing.T) {
 
 // TestCorruptLocalCopyIsCaught: Ollama does not check its own digests — G3
 // corrupted a blob in place and Ollama served it. So a local hit is a candidate,
-// not an answer, and the layer below must still verify it.
+// not an answer, and the layer below must still verify it. The download runner
+// stages a store hint, refuses it on its digest and goes on to the next source
+// (DL-R28); the delivered file holds that source's bytes.
 func TestCorruptLocalCopyIsCaught(t *testing.T) {
 	weights := []byte(strings.Repeat("model weights ", 1000))
 	sum := sha256.Sum256(weights)
@@ -439,33 +441,41 @@ func TestCorruptLocalCopyIsCaught(t *testing.T) {
 	corrupt := append([]byte(nil), weights...)
 	corrupt[len(corrupt)/2] ^= 0xFF
 	os.WriteFile(filepath.Join(blobs, "sha256-"+hexsum), corrupt, 0o644)
+	good := filepath.Join(root, "mirror.gguf")
+	if err := os.WriteFile(good, weights, 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	store, err := job.NewFileStore(filepath.Join(root, "jobs"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	final := filepath.Join(root, "out.gguf")
 	spec := download.Spec{
 		Artifact: download.Artifact{Digest: "sha256:" + hexsum, Size: int64(len(weights))},
-		Sink:     download.Sink{Final: filepath.Join(root, "out.gguf")},
+		Sources:  []download.Source{{Scheme: "file", Locator: good}},
+		Sink:     download.Sink{Final: final},
 	}
 	l := NewLocalIn(storage.New(storage.NewForeignStore("ollama", blobs, "sha256-")))
 	spec = l.Augment(spec)
-	if len(spec.Sources) != 1 {
-		t.Fatalf("expected the corrupt local copy to be offered as a source: %+v", spec.Sources)
+	if len(spec.Sources) != 2 || spec.Sources[0].Attrs["store"] != "ollama" {
+		t.Fatalf("expected the corrupt local copy to be offered first: %+v", spec.Sources)
 	}
 
 	id, err := download.Submit(store, spec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = download.NewRunner(store, "test").Run(context.Background(), id)
-	if err == nil {
-		t.Fatal("a corrupt local copy was accepted because a filename said it was fine")
+	if err := download.NewRunner(store, "test").Run(context.Background(), id); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(err.Error(), "digest mismatch") {
-		t.Fatalf("error = %v, want a digest mismatch", err)
+	got, err := os.ReadFile(final)
+	if err != nil {
+		t.Fatal(err)
 	}
-	fmt.Fprintf(os.Stderr, "refused: %v\n", err)
+	if !bytes.Equal(got, weights) {
+		t.Fatal("a corrupt local copy was delivered because a filename said it was fine")
+	}
 }
 
 // TestTokenNeverReachesTheRecord is a regression test for a real leak. The HF

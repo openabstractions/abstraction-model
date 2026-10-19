@@ -141,6 +141,11 @@ export const FitOutcome = Object.freeze({
   Forbidden: "forbidden",
 });
 
+export const RepresentationKind = Object.freeze({
+  Plain: "plain",
+  OaArchive: "oa-archive",
+});
+
 export const ServiceErrorCode = Object.freeze({
   HandlerError: "handler_error",
   InvalidResult: "invalid_result",
@@ -148,6 +153,7 @@ export const ServiceErrorCode = Object.freeze({
   UnknownService: "unknown_service",
   UnknownMethod: "unknown_method",
   WrongMode: "wrong_mode",
+  Internal: "internal",
 });
 
 export const resolverOperations = ["Registry", "Resolve"];
@@ -248,12 +254,65 @@ function writeManifestResult(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeRepresentation(out, v, depth) {
+  { const n = ENC.encode(v.digest).length; if (n < 1 || n > 135) throw new Refusal("bad_value",0); }
+  if (/[^a-z0-9_.:-]/.test(v.digest)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.entry).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.entry)) throw new Refusal("bad_value",0);
+  { const n = v.encodings.length; if (n > 8) throw new Refusal("bad_value",0); }
+  if (Array.isArray(v.encodings)) { for (const oaElement of v.encodings) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 32) throw new Refusal("bad_value",0); }
+  } } }
+  if (Array.isArray(v.encodings)) { for (const oaElement of v.encodings) { if (typeof oaElement === "string") {
+  if (/[^a-z0-9_.:-]/.test(oaElement)) throw new Refusal("bad_value",0);
+  } } }
+    if (typeof v.kind !== "string") throw new Refusal("wrong_type",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "kind");
+  out.ascii(": ");
+  esc(out, v.kind);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "digest");
+  out.ascii(": ");
+  esc(out, v.digest);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "size");
+  out.ascii(": ");
+  num(out, v.size);
+  if (v.entry !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "entry");
+    out.ascii(": ");
+    esc(out, v.entry);
+  }
+  if (v.encodings.length !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "encodings");
+    out.ascii(": ");
+    strs(out, v.encodings, depth + 1);
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeFitEntry(out, v, depth) {
   { const n = ENC.encode(v.title).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
   { const n = ENC.encode(v.family).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
   { const n = ENC.encode(v.machine).length; if (n > 128) throw new Refusal("bad_value",0); }
   { const n = ENC.encode(v.license).length; if (n > 128) throw new Refusal("bad_value",0); }
   { const n = ENC.encode(v.digest).length; if (n > 71) throw new Refusal("bad_value",0); }
+  { const n = v.representations.length; if (n > 4) throw new Refusal("bad_value",0); }
     if (typeof v.fit !== "string") throw new Refusal("wrong_type",0);
     if (typeof v.availability !== "string") throw new Refusal("wrong_type",0);
     if (v.availability !== "download" && v.availability !== "served") { throw new Refusal("bad_enum",0); }
@@ -323,12 +382,24 @@ function writeFitEntry(out, v, depth) {
   esc(out, "digest");
   out.ascii(": ");
   esc(out, v.digest);
+  if (v.representations.length !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "representations");
+    out.ascii(": ");
+    writeList(out, v.representations, depth + 1, writeRepresentation);
+  }
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
 }
 
 function writeFitResult(out, v, depth) {
+  if (v.pick !== undefined && (typeof v.pick !== "bigint")) throw new Refusal("wrong_type", 0);
+  if (v.pick !== undefined && v.pick !== null && (v.pick < -9223372036854775808n || v.pick > 9223372036854775807n)) throw new Refusal("number_spelling", 0);
+  if (v.smallest !== undefined && (typeof v.smallest !== "bigint")) throw new Refusal("wrong_type", 0);
+  if (v.smallest !== undefined && v.smallest !== null && (v.smallest < -9223372036854775808n || v.smallest > 9223372036854775807n)) throw new Refusal("number_spelling", 0);
   { const n = ENC.encode(v.catalogVersion).length; if (n > 32) throw new Refusal("bad_value",0); }
   { const n = v.entries.length; if (n > 64) throw new Refusal("bad_value",0); }
     if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
@@ -357,6 +428,135 @@ function writeFitResult(out, v, depth) {
   esc(out, "entries");
   out.ascii(": ");
   writeList(out, v.entries, depth + 1, writeFitEntry);
+  if (v.pick !== undefined) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "pick");
+    out.ascii(": ");
+    num(out, v.pick);
+  }
+  if (v.smallest !== undefined) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "smallest");
+    out.ascii(": ");
+    num(out, v.smallest);
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeRecipeFit(out, v, depth) {
+  if (v.estimateSeconds !== undefined && (typeof v.estimateSeconds !== "bigint")) throw new Refusal("wrong_type", 0);
+  if (v.estimateSeconds !== undefined && v.estimateSeconds !== null && (v.estimateSeconds < -9223372036854775808n || v.estimateSeconds > 9223372036854775807n)) throw new Refusal("number_spelling", 0);
+  { const n = ENC.encode(v.recipe).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.recipe)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.title).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (v.needBytes < 0n || v.needBytes > 9223372036854775807n) throw new Refusal("bad_value",0);
+  if (v.downloadBytes < 0n || v.downloadBytes > 9223372036854775807n) throw new Refusal("bad_value",0);
+  if (v.estimateSeconds !== undefined && v.estimateSeconds !== null) {
+  if (v.estimateSeconds < 1n || v.estimateSeconds > 9223372036854775807n) throw new Refusal("bad_value",0);
+  }
+    if (typeof v.fit !== "string") throw new Refusal("wrong_type",0);
+    if (typeof v.availability !== "string") throw new Refusal("wrong_type",0);
+    if (v.availability !== "download" && v.availability !== "served") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "recipe");
+  out.ascii(": ");
+  esc(out, v.recipe);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "title");
+  out.ascii(": ");
+  esc(out, v.title);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "fit");
+  out.ascii(": ");
+  esc(out, v.fit);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "availability");
+  out.ascii(": ");
+  esc(out, v.availability);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "need_bytes");
+  out.ascii(": ");
+  num(out, v.needBytes);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "download_bytes");
+  out.ascii(": ");
+  num(out, v.downloadBytes);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "complete");
+  out.ascii(": ");
+  out.ascii(v.complete ? "true" : "false");
+  if (v.estimateSeconds !== undefined) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "estimate_seconds");
+    out.ascii(": ");
+    num(out, v.estimateSeconds);
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeRecipeFitResult(out, v, depth) {
+  if (v.pick !== undefined && (typeof v.pick !== "bigint")) throw new Refusal("wrong_type", 0);
+  if (v.pick !== undefined && v.pick !== null && (v.pick < -9223372036854775808n || v.pick > 9223372036854775807n)) throw new Refusal("number_spelling", 0);
+  { const n = ENC.encode(v.catalogVersion).length; if (n > 32) throw new Refusal("bad_value",0); }
+  { const n = v.recipes.length; if (n > 64) throw new Refusal("bad_value",0); }
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "fitted" && v.outcome !== "invalid" && v.outcome !== "unavailable" && v.outcome !== "forbidden") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "catalog_version");
+  out.ascii(": ");
+  esc(out, v.catalogVersion);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "pool_bytes");
+  out.ascii(": ");
+  num(out, v.poolBytes);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "recipes");
+  out.ascii(": ");
+  writeList(out, v.recipes, depth + 1, writeRecipeFit);
+  if (v.pick !== undefined) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "pick");
+    out.ascii(": ");
+    num(out, v.pick);
+  }
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -400,7 +600,44 @@ function writeOAModelCatalogFitArguments(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeOAModelCatalogFitRecipesArguments(out, v, depth) {
+  if (v.width < 0n || v.width > 16384n) throw new Refusal("bad_value",0);
+  if (v.height < 0n || v.height > 16384n) throw new Refusal("bad_value",0);
+  if (v.frames < 0n || v.frames > 1000000n) throw new Refusal("bad_value",0);
+    if (typeof v.use !== "string") throw new Refusal("wrong_type",0);
+    if (v.use !== "chat" && v.use !== "code" && v.use !== "vision" && v.use !== "embed" && v.use !== "image" && v.use !== "video") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "use");
+  out.ascii(": ");
+  esc(out, v.use);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "width");
+  out.ascii(": ");
+  num(out, v.width);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "height");
+  out.ascii(": ");
+  num(out, v.height);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "frames");
+  out.ascii(": ");
+  num(out, v.frames);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOAServiceFrame(out, v, depth) {
+  if (v.timeoutMs !== undefined && (typeof v.timeoutMs !== "bigint")) throw new Refusal("wrong_type", 0);
+  if (v.timeoutMs !== undefined && v.timeoutMs !== null && (v.timeoutMs < -9223372036854775808n || v.timeoutMs > 9223372036854775807n)) throw new Refusal("number_spelling", 0);
   out.byte(0x7b);
   out.byte(0x0a);
   pad(out, depth + 1);
@@ -425,6 +662,14 @@ function writeOAServiceFrame(out, v, depth) {
   esc(out, "arguments");
   out.ascii(": ");
   for (const byte of (typeof v.arguments === "string" ? ENC.encode(v.arguments) : v.arguments)) out.byte(byte);
+  if (v.timeoutMs !== undefined) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "timeout_ms");
+    out.ascii(": ");
+    num(out, v.timeoutMs);
+  }
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -515,6 +760,18 @@ function writeOAModelCatalogFitResult(out, v, depth) {
   esc(out, "value");
   out.ascii(": ");
   writeFitResult(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAModelCatalogFitRecipesResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeRecipeFitResult(out, v.value, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -853,6 +1110,16 @@ export function newManifestResult() {
   return { outcome: "", manifest: null, resolvedRevision: "" };
 }
 
+// One representation of a catalogue entry's file. digest (sha256:<hex>) and
+// size are the representation's own bytes; a plain representation's digest is
+// the entry's digest. For oa-archive, entry is the zip entry name inside the
+// archive that holds the file, never a path, and encodings the unit encodings
+// it uses beside stored. The entry's digest stays the decoded file's: fit,
+// router aliases and rights see one model file.
+export function newRepresentation() {
+  return { kind: "", digest: "", size: 0n, entry: "", encodings: [] };
+}
+
 // One ranked catalogue entry for the asked use. title is the catalogue's
 // display name. family is the model family a runtime's router names. need_bytes
 // is size plus the KV cache at context plus the recorded startup residual plus
@@ -864,22 +1131,50 @@ export function newManifestResult() {
 // names the paired runtime that serves the entry otherwise; it is empty for
 // download. download_bytes is 0 when served. license is an SPDX license
 // expression. source and digest (sha256:<hex>) name the one file to fetch
-// (MODEL-K4); a source is never a path.
+// (MODEL-K4); a source is never a path. representations, when present, lists
+// the forms the catalogue vouches for of that one file (MODEL-K13); absent, the
+// file is plain.
 export function newFitEntry() {
-  return { title: "", family: "", fit: "", availability: "", machine: "", downloadBytes: 0n, needBytes: 0n, context: 0n, license: "", source: newRef(), digest: "" };
+  return { title: "", family: "", fit: "", availability: "", machine: "", downloadBytes: 0n, needBytes: 0n, context: 0n, license: "", source: newRef(), digest: "", representations: [] };
 }
 
 // fitted carries the catalogue version and every entry of the use in rank
-// order, strongest first; the first entry that fits or is served is the pick.
-// pool_bytes is what a new card:0 lease could take now without a yield: the
-// lease book's free amount (RES-L2), net of measured use and the unoccupied
-// part of every live lease. A card carved from memory, or one the instrument
-// cannot read, takes the machine's memory pool. Every other outcome carries an
-// empty version, a zero pool and no entries. invalid is a use the catalogue
-// does not list; unavailable is a pool or offer read that could not answer;
-// forbidden is a receiving boundary or policy refusal.
+// order, strongest first. pick is the index of the first entry in rank order
+// that this machine serves or that fits here, and smallest the index of the
+// entry this machine could run with the least need; an entry a paired runtime
+// serves is neither. Each is absent when there is none. pool_bytes is what a
+// new card:0 lease could take now without a yield: the lease book's free amount
+// (RES-L2), net of measured use and the unoccupied part of every live lease. A
+// card carved from memory, or one the instrument cannot read, takes the
+// machine's memory pool. Every other outcome carries an empty version, a zero
+// pool and no entries. invalid is a use the catalogue does not list;
+// unavailable is a pool or offer read that could not answer; forbidden is a
+// receiving boundary or policy refusal.
 export function newFitResult() {
-  return { outcome: "", catalogVersion: "", poolBytes: 0n, entries: [] };
+  return { outcome: "", catalogVersion: "", poolBytes: 0n, entries: [], pick: undefined, smallest: undefined };
+}
+
+// One ranked whole-task recipe for the asked use: a model set and engine that
+// run the task together. recipe is the name a runtime's router offers for it,
+// and title its display name. fit and availability follow MODEL-K2 with
+// need_bytes the recipe's measured peak. complete is true when the storage
+// inventory records every member file of the recipe in some store of this
+// computer or its download archive; it names no file, store or path.
+// download_bytes is 0 when complete and the members' total size otherwise.
+// estimate_seconds is present only when the asked width, height and frames
+// equal a preset the recipe's owner measured on its reviewed engine, and is
+// that measured time; any other shape omits it.
+export function newRecipeFit() {
+  return { recipe: "", title: "", fit: "", availability: "", needBytes: 0n, downloadBytes: 0n, complete: false, estimateSeconds: undefined };
+}
+
+// fitted carries the catalogue version and every recipe the catalogue lists for
+// the use, in catalogue rank order. pick is the index of the first recipe that
+// is complete and fits, else the first that is complete and slow, else the
+// first that fits; absent when there is none. Other outcomes carry an empty
+// version, a zero pool and no recipes, as FitResult does.
+export function newRecipeFitResult() {
+  return { outcome: "", catalogVersion: "", poolBytes: 0n, recipes: [], pick: undefined };
 }
 
 function newOAModelResolverResolveArguments() {
@@ -894,8 +1189,12 @@ function newOAModelCatalogFitArguments() {
   return { use: "" };
 }
 
+function newOAModelCatalogFitRecipesArguments() {
+  return { use: "", width: 0n, height: 0n, frames: 0n };
+}
+
 function newOAServiceFrame() {
-  return { version: 0, service: "", method: "", arguments: "" };
+  return { version: 0, service: "", method: "", arguments: "", timeoutMs: undefined };
 }
 
 function newOAServiceReply() {
@@ -916,6 +1215,10 @@ function newOAModelManifestResolveResult() {
 
 function newOAModelCatalogFitResult() {
   return { value: newFitResult() };
+}
+
+function newOAModelCatalogFitRecipesResult() {
+  return { value: newRecipeFitResult() };
 }
 
 function readRef(r) {
@@ -1057,6 +1360,71 @@ function readManifestResult(r) {
   return v;
 }
 
+function readRepresentation(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newRepresentation();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "kind") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.kind = r.string();
+      } else if (key === "digest") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.digest = r.string();
+      } else if (key === "size") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.size = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "entry") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.entry = r.string();
+      } else if (key === "encodings") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.encodings = r.strList();
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 7) >>> 0) !== 7) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.digest).length; if (n < 1 || n > 135) throw r.refuse("bad_value"); }
+  if (/[^a-z0-9_.:-]/.test(v.digest)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.entry).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.entry)) throw r.refuse("bad_value");
+  { const n = v.encodings.length; if (n > 8) throw r.refuse("bad_value"); }
+  if (Array.isArray(v.encodings)) { for (const oaElement of v.encodings) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 32) throw r.refuse("bad_value"); }
+  } } }
+  if (Array.isArray(v.encodings)) { for (const oaElement of v.encodings) { if (typeof oaElement === "string") {
+  if (/[^a-z0-9_.:-]/.test(oaElement)) throw r.refuse("bad_value");
+  } } }
+  return v;
+}
+
 function readFitEntry(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -1118,6 +1486,10 @@ function readFitEntry(r) {
         if (seen & 1024) throw r.refuse("duplicate_field");
         seen |= 1024;
         v.digest = r.string();
+      } else if (key === "representations") {
+        if (seen & 2048) throw r.refuse("duplicate_field");
+        seen |= 2048;
+        v.representations = readList(r, readRepresentation);
       } else {
         if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
         unknownKeys.add(key);
@@ -1137,6 +1509,7 @@ function readFitEntry(r) {
   { const n = ENC.encode(v.machine).length; if (n > 128) throw r.refuse("bad_value"); }
   { const n = ENC.encode(v.license).length; if (n > 128) throw r.refuse("bad_value"); }
   { const n = ENC.encode(v.digest).length; if (n > 71) throw r.refuse("bad_value"); }
+  { const n = v.representations.length; if (n > 4) throw r.refuse("bad_value"); }
     if (v.availability !== "download" && v.availability !== "served") { throw r.refuse("bad_enum"); }
   return v;
 }
@@ -1174,6 +1547,14 @@ function readFitResult(r) {
         if (seen & 8) throw r.refuse("duplicate_field");
         seen |= 8;
         v.entries = readList(r, readFitEntry);
+      } else if (key === "pick") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.pick = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "smallest") {
+        if (seen & 32) throw r.refuse("duplicate_field");
+        seen |= 32;
+        v.smallest = r.integer(-9223372036854775808n, 9223372036854775807n);
       } else {
         if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
         unknownKeys.add(key);
@@ -1190,6 +1571,138 @@ function readFitResult(r) {
   if (((seen & 15) >>> 0) !== 15) throw r.refuse("missing_field");
   { const n = ENC.encode(v.catalogVersion).length; if (n > 32) throw r.refuse("bad_value"); }
   { const n = v.entries.length; if (n > 64) throw r.refuse("bad_value"); }
+    if (v.outcome !== "fitted" && v.outcome !== "invalid" && v.outcome !== "unavailable" && v.outcome !== "forbidden") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
+function readRecipeFit(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newRecipeFit();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "recipe") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.recipe = r.string();
+      } else if (key === "title") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.title = r.string();
+      } else if (key === "fit") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.fit = r.string();
+      } else if (key === "availability") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.availability = r.string();
+      } else if (key === "need_bytes") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.needBytes = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "download_bytes") {
+        if (seen & 32) throw r.refuse("duplicate_field");
+        seen |= 32;
+        v.downloadBytes = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "complete") {
+        if (seen & 64) throw r.refuse("duplicate_field");
+        seen |= 64;
+        v.complete = r.boolean();
+      } else if (key === "estimate_seconds") {
+        if (seen & 128) throw r.refuse("duplicate_field");
+        seen |= 128;
+        v.estimateSeconds = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 127) >>> 0) !== 127) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.recipe).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.recipe)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.title).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (v.needBytes < 0n || v.needBytes > 9223372036854775807n) throw r.refuse("bad_value");
+  if (v.downloadBytes < 0n || v.downloadBytes > 9223372036854775807n) throw r.refuse("bad_value");
+  if (v.estimateSeconds !== undefined && v.estimateSeconds !== null) {
+  if (v.estimateSeconds < 1n || v.estimateSeconds > 9223372036854775807n) throw r.refuse("bad_value");
+  }
+    if (v.availability !== "download" && v.availability !== "served") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
+function readRecipeFitResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newRecipeFitResult();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else if (key === "catalog_version") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.catalogVersion = r.string();
+      } else if (key === "pool_bytes") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.poolBytes = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "recipes") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.recipes = readList(r, readRecipeFit);
+      } else if (key === "pick") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.pick = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 15) >>> 0) !== 15) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.catalogVersion).length; if (n > 32) throw r.refuse("bad_value"); }
+  { const n = v.recipes.length; if (n > 64) throw r.refuse("bad_value"); }
     if (v.outcome !== "fitted" && v.outcome !== "invalid" && v.outcome !== "unavailable" && v.outcome !== "forbidden") { throw r.refuse("bad_enum"); }
   return v;
 }
@@ -1300,6 +1813,57 @@ function readOAModelCatalogFitArguments(r) {
   return v;
 }
 
+function readOAModelCatalogFitRecipesArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAModelCatalogFitRecipesArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "use") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.use = r.string();
+      } else if (key === "width") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.width = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "height") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.height = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "frames") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.frames = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 15) >>> 0) !== 15) throw r.refuse("missing_field");
+  if (v.width < 0n || v.width > 16384n) throw r.refuse("bad_value");
+  if (v.height < 0n || v.height > 16384n) throw r.refuse("bad_value");
+  if (v.frames < 0n || v.frames > 1000000n) throw r.refuse("bad_value");
+    if (v.use !== "chat" && v.use !== "code" && v.use !== "vision" && v.use !== "embed" && v.use !== "image" && v.use !== "video") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
 function readOAServiceFrame(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -1332,6 +1896,10 @@ function readOAServiceFrame(r) {
         if (seen & 8) throw r.refuse("duplicate_field");
         seen |= 8;
         v.arguments = r.rawValue();
+      } else if (key === "timeout_ms") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.timeoutMs = r.integer(-9223372036854775808n, 9223372036854775807n);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -1542,6 +2110,41 @@ function readOAModelCatalogFitResult(r) {
   return v;
 }
 
+function readOAModelCatalogFitRecipesResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAModelCatalogFitRecipesResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readRecipeFitResult(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
 export function decode(data) {
   const r = new Reader(data);
   r.ws();
@@ -1555,8 +2158,11 @@ const JSON_RECORDS = Object.freeze({
   Ref: [writeRef, readRef],
   LookupResult: [writeLookupResult, readLookupResult],
   ManifestResult: [writeManifestResult, readManifestResult],
+  Representation: [writeRepresentation, readRepresentation],
   FitEntry: [writeFitEntry, readFitEntry],
   FitResult: [writeFitResult, readFitResult],
+  RecipeFit: [writeRecipeFit, readRecipeFit],
+  RecipeFitResult: [writeRecipeFitResult, readRecipeFitResult],
 });
 
 // toJson writes one record, named by kind, as JSON laid out as this module's
@@ -1636,7 +2242,7 @@ function _serviceCheck(kind, value, depth = 0) {
     if (valid) for (const [name,type,omit] of fields) {
       if (!Object.hasOwn(value,name)) throw new Refusal("missing_field",0);
       const item = value[name];
-      if (omit === "absent" && item === null) continue;
+      if (omit === "absent" && (["i32","i64","bool"].includes(type) ? item === undefined : item === null)) continue;
       _serviceCheck(type,item,depth+1);
     }
   }
@@ -1647,24 +2253,41 @@ const _serviceRecords = Object.create(null);
 _serviceRecords["Ref"] = [["registry","string","never"],["repo","string","never"],["revision","string","never"],["quant","string","never"],["file","string","never"],["credential","string","zero"],];
 _serviceRecords["LookupResult"] = [["outcome","string","never"],["request","OAImported0","absent"],];
 _serviceRecords["ManifestResult"] = [["outcome","string","never"],["manifest","OAImported1","absent"],["resolvedRevision","string","never"],];
-_serviceRecords["FitEntry"] = [["title","string","never"],["family","string","never"],["fit","string","never"],["availability","string","never"],["machine","string","never"],["downloadBytes","i64","never"],["needBytes","i64","never"],["context","i64","never"],["license","string","never"],["source","Ref","never"],["digest","string","never"],];
-_serviceRecords["FitResult"] = [["outcome","string","never"],["catalogVersion","string","never"],["poolBytes","i64","never"],["entries","list<FitEntry>","never"],];
+_serviceRecords["Representation"] = [["kind","string","never"],["digest","string","never"],["size","i64","never"],["entry","string","zero"],["encodings","list<string>","zero"],];
+_serviceRecords["FitEntry"] = [["title","string","never"],["family","string","never"],["fit","string","never"],["availability","string","never"],["machine","string","never"],["downloadBytes","i64","never"],["needBytes","i64","never"],["context","i64","never"],["license","string","never"],["source","Ref","never"],["digest","string","never"],["representations","list<Representation>","zero"],];
+_serviceRecords["FitResult"] = [["outcome","string","never"],["catalogVersion","string","never"],["poolBytes","i64","never"],["entries","list<FitEntry>","never"],["pick","i64","absent"],["smallest","i64","absent"],];
+_serviceRecords["RecipeFit"] = [["recipe","string","never"],["title","string","never"],["fit","string","never"],["availability","string","never"],["needBytes","i64","never"],["downloadBytes","i64","never"],["complete","bool","never"],["estimateSeconds","i64","absent"],];
+_serviceRecords["RecipeFitResult"] = [["outcome","string","never"],["catalogVersion","string","never"],["poolBytes","i64","never"],["recipes","list<RecipeFit>","never"],["pick","i64","absent"],];
 _serviceRecords["OAModelResolverResolveArguments"] = [["ref","Ref","never"],];
 _serviceRecords["OAModelManifestResolveArguments"] = [["ref","Ref","never"],];
 _serviceRecords["OAModelCatalogFitArguments"] = [["use","string","never"],];
-_serviceRecords["OAServiceFrame"] = [["version","i32","never"],["service","string","never"],["method","string","never"],["arguments","json","never"],];
+_serviceRecords["OAModelCatalogFitRecipesArguments"] = [["use","string","never"],["width","i64","never"],["height","i64","never"],["frames","i64","never"],];
+_serviceRecords["OAServiceFrame"] = [["version","i32","never"],["service","string","never"],["method","string","never"],["arguments","json","never"],["timeoutMs","i64","absent"],];
 _serviceRecords["OAServiceReply"] = [["version","i32","never"],["service","string","never"],["method","string","never"],["ok","bool","never"],["payload","json","never"],];
 _serviceRecords["OAServiceError"] = [["code","string","never"],["message","string","never"],];
 _serviceRecords["OAModelResolverResolveResult"] = [["value","LookupResult","never"],];
 _serviceRecords["OAModelManifestResolveResult"] = [["value","ManifestResult","never"],];
 _serviceRecords["OAModelCatalogFitResult"] = [["value","FitResult","never"],];
+_serviceRecords["OAModelCatalogFitRecipesResult"] = [["value","RecipeFitResult","never"],];
 
-function _serviceRequest(service, method, argumentsBytes) {
+function _serviceRequest(service, method, argumentsBytes, timeoutMs) {
   return _serviceEncode(writeOAServiceFrame, {
-    version:1, service, method, arguments:new TextDecoder("utf-8",{fatal:true}).decode(argumentsBytes)
+    version:1, service, method, arguments:new TextDecoder("utf-8",{fatal:true}).decode(argumentsBytes), timeoutMs
   },0);
 }
 
+function _serviceExchange(transport, frame, service, method, argumentsBytes) {
+  const timedExchange = transport.exchangeFrameTimed;
+  if (typeof timedExchange !== "function") return transport.exchangeFrame(frame);
+  const timed = _serviceRequest(service, method, argumentsBytes, 0n);
+  const decoded = _serviceDecode(readOAServiceFrame, timed, 0);
+  // The generated depth-zero writer ends its last member with 0, LF, and }.
+  const at = timed.length - 3;
+  if (decoded.timeoutMs !== 0n || timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
+    throw new Refusal("malformed", Math.max(0,at));
+  }
+  return timedExchange.call(transport, frame, timed.subarray(0,at), timed.subarray(at+1));
+}
 function _serviceResponse(frame, service, method) {
   if (!(frame instanceof Uint8Array)) throw new TypeError("transport frame must be Uint8Array");
   const reply = _serviceDecode(readOAServiceReply, frame, 0);
@@ -1688,7 +2311,8 @@ export class ModelResolverClient {
     const _payload = _serviceEncode(writeOAModelResolverResolveArguments, _args, 1);
     _serviceDecode(readOAModelResolverResolveArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.model/resolver@1", "Resolve", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.model/resolver@1", "Resolve");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.model/resolver@1", "Resolve", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.model/resolver@1", "Resolve");
     const _result = _serviceDecode(readOAModelResolverResolveResult, _reply, 1);
     if ((_result.value.outcome === "resolved") !== (_result.value.request !== undefined && _result.value.request !== null)) throw new ServiceError("invalid_result", "");
     return _result.value;
@@ -1706,7 +2330,8 @@ export class ModelManifestClient {
     const _payload = _serviceEncode(writeOAModelManifestResolveArguments, _args, 1);
     _serviceDecode(readOAModelManifestResolveArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.model/manifest@1", "Resolve", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.model/manifest@1", "Resolve");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.model/manifest@1", "Resolve", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.model/manifest@1", "Resolve");
     const _result = _serviceDecode(readOAModelManifestResolveResult, _reply, 1);
     if ((_result.value.outcome === "resolved") !== (_result.value.manifest !== undefined && _result.value.manifest !== null)) throw new ServiceError("invalid_result", "");
     return _result.value;
@@ -1724,12 +2349,56 @@ export class ModelCatalogClient {
     const _payload = _serviceEncode(writeOAModelCatalogFitArguments, _args, 1);
     _serviceDecode(readOAModelCatalogFitArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.model/catalog@1", "Fit", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.model/catalog@1", "Fit");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.model/catalog@1", "Fit", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.model/catalog@1", "Fit");
     const _result = _serviceDecode(readOAModelCatalogFitResult, _reply, 1);
+    return _result.value;
+  }
+
+  async fitRecipes(use, width, height, frames) {
+    const _args = newOAModelCatalogFitRecipesArguments();
+    _args.use = use;
+    _args.width = width;
+    _args.height = height;
+    _args.frames = frames;
+    _serviceCheck("OAModelCatalogFitRecipesArguments", _args);
+    const _payload = _serviceEncode(writeOAModelCatalogFitRecipesArguments, _args, 1);
+    _serviceDecode(readOAModelCatalogFitRecipesArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.model/catalog@1", "FitRecipes", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.model/catalog@1", "FitRecipes", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.model/catalog@1", "FitRecipes");
+    const _result = _serviceDecode(readOAModelCatalogFitRecipesResult, _reply, 1);
     return _result.value;
   }
 }
 export const ModelCatalogService = Object.freeze({wireName:"abstraction.model/catalog@1",Client:ModelCatalogClient});
+
+/** The contract identity resolveModelResolver requests. */
+export const modelResolverContract = "abstraction.model/resolver@1";
+/** Bind abstraction.model/resolver@1 through a facade Machine. Same-account identity-bound model lookup through explicitly configured registry providers. */
+export async function resolveModelResolver(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(modelResolverContract, {guarantees, scope});
+  return new ModelResolverClient(binding);
+}
+
+/** The contract identity resolveModelManifest requests. */
+export const modelManifestContract = "abstraction.model/manifest@1";
+/** Bind abstraction.model/manifest@1 through a facade Machine. Same-account identity-bound registry resolution to a storage manifest. */
+export async function resolveModelManifest(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(modelManifestContract, {guarantees, scope});
+  return new ModelManifestClient(binding);
+}
+
+/** The contract identity resolveModelCatalog requests. */
+export const modelCatalogContract = "abstraction.model/catalog@1";
+/** Bind abstraction.model/catalog@1 through a facade Machine. The release-curated model catalogue, compiled into the runtime, and its fit rule. */
+export async function resolveModelCatalog(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(modelCatalogContract, {guarantees, scope});
+  return new ModelCatalogClient(binding);
+}
 
 function newOAImported0() { return dependencyRequest.newRequest(); }
 
@@ -1805,8 +2474,11 @@ const _namedRecords = Object.create(null);
 _namedRecords["Ref"] = [["registry","string","never"],["repo","string","never"],["revision","string","never"],["quant","string","never"],["file","string","never"],["credential","string","zero"],];
 _namedRecords["LookupResult"] = [["outcome","string","never"],["request","OAImported0","absent"],];
 _namedRecords["ManifestResult"] = [["outcome","string","never"],["manifest","OAImported1","absent"],["resolvedRevision","string","never"],];
-_namedRecords["FitEntry"] = [["title","string","never"],["family","string","never"],["fit","string","never"],["availability","string","never"],["machine","string","never"],["downloadBytes","i64","never"],["needBytes","i64","never"],["context","i64","never"],["license","string","never"],["source","Ref","never"],["digest","string","never"],];
-_namedRecords["FitResult"] = [["outcome","string","never"],["catalogVersion","string","never"],["poolBytes","i64","never"],["entries","list<FitEntry>","never"],];
+_namedRecords["Representation"] = [["kind","string","never"],["digest","string","never"],["size","i64","never"],["entry","string","zero"],["encodings","list<string>","zero"],];
+_namedRecords["FitEntry"] = [["title","string","never"],["family","string","never"],["fit","string","never"],["availability","string","never"],["machine","string","never"],["downloadBytes","i64","never"],["needBytes","i64","never"],["context","i64","never"],["license","string","never"],["source","Ref","never"],["digest","string","never"],["representations","list<Representation>","zero"],];
+_namedRecords["FitResult"] = [["outcome","string","never"],["catalogVersion","string","never"],["poolBytes","i64","never"],["entries","list<FitEntry>","never"],["pick","i64","absent"],["smallest","i64","absent"],];
+_namedRecords["RecipeFit"] = [["recipe","string","never"],["title","string","never"],["fit","string","never"],["availability","string","never"],["needBytes","i64","never"],["downloadBytes","i64","never"],["complete","bool","never"],["estimateSeconds","i64","absent"],];
+_namedRecords["RecipeFitResult"] = [["outcome","string","never"],["catalogVersion","string","never"],["poolBytes","i64","never"],["recipes","list<RecipeFit>","never"],["pick","i64","absent"],];
 function _namedCheck(kind, value, depth = 0, limit = DEPTH_LIMIT) {
   if (depth > limit) throw new Refusal("depth_exceeded", 0);
   let valid = false;
@@ -1839,7 +2511,7 @@ function _namedCheck(kind, value, depth = 0, limit = DEPTH_LIMIT) {
     if (valid) for (const [name,type,omit] of fields) {
       if (!Object.hasOwn(value,name)) throw new Refusal("missing_field",0);
       const item = value[name];
-      if (omit === "absent" && item === null) continue;
+      if (omit === "absent" && (["i32","i64","bool"].includes(type) ? item === undefined : item === null)) continue;
       _namedCheck(type,item,depth+1,limit);
     }
   }
@@ -1858,12 +2530,24 @@ export function checkManifestResult(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("ManifestResult", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
+export function checkRepresentation(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("Representation", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
 export function checkFitEntry(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("FitEntry", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
 export function checkFitResult(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("FitResult", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkRecipeFit(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("RecipeFit", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkRecipeFitResult(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("RecipeFitResult", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
 export function decodeRefAt(data, depth, limit) {
@@ -1977,6 +2661,43 @@ export function decodeManifestResult(data) {
   return v;
 }
 
+export function decodeRepresentationAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readRepresentation(r);
+  return [v, r.pos];
+}
+
+export function encodeRepresentationAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkRepresentation(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeRepresentation(out, v, depth);
+  const bytes = out.bytes();
+  decodeRepresentationAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeRepresentation(v) {
+  const bytes = encodeRepresentationAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeRepresentation(data) {
+  const [v, n] = decodeRepresentationAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
 export function decodeFitEntryAt(data, depth, limit) {
   const r = new Reader(data);
   if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
@@ -2044,6 +2765,80 @@ export function encodeFitResult(v) {
 
 export function decodeFitResult(data) {
   const [v, n] = decodeFitResultAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeRecipeFitAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readRecipeFit(r);
+  return [v, r.pos];
+}
+
+export function encodeRecipeFitAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkRecipeFit(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeRecipeFit(out, v, depth);
+  const bytes = out.bytes();
+  decodeRecipeFitAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeRecipeFit(v) {
+  const bytes = encodeRecipeFitAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeRecipeFit(data) {
+  const [v, n] = decodeRecipeFitAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeRecipeFitResultAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readRecipeFitResult(r);
+  return [v, r.pos];
+}
+
+export function encodeRecipeFitResultAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkRecipeFitResult(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeRecipeFitResult(out, v, depth);
+  const bytes = out.bytes();
+  decodeRecipeFitResultAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeRecipeFitResult(v) {
+  const bytes = encodeRecipeFitResultAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeRecipeFitResult(data) {
+  const [v, n] = decodeRecipeFitResultAt(data, 0, DEPTH_LIMIT);
   const r = new Reader(data);
   r.pos = n;
   r.ws();

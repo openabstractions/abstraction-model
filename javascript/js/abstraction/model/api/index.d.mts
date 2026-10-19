@@ -7,6 +7,7 @@ import type * as dependencyRequest from "@openabstractions/download-request";
 /** The frame transport a generated client calls: a facade binding or a connector's transport. */
 interface FrameTransport {
   exchangeFrame(frame: Uint8Array): Promise<Uint8Array>;
+  exchangeFrameTimed?(frame: Uint8Array, timedHead: Uint8Array, timedTail: Uint8Array): Promise<Uint8Array>;
   writeFrame(frame: Uint8Array): Promise<void>;
 }
 
@@ -35,7 +36,9 @@ export declare const Fit: Readonly<{ Fits: "fits"; Slow: "slow"; No: "no" }>;
 // names the paired runtime that serves the entry otherwise; it is empty for
 // download. download_bytes is 0 when served. license is an SPDX license
 // expression. source and digest (sha256:<hex>) name the one file to fetch
-// (MODEL-K4); a source is never a path.
+// (MODEL-K4); a source is never a path. representations, when present, lists
+// the forms the catalogue vouches for of that one file (MODEL-K13); absent, the
+// file is plain.
 export interface FitEntry {
   title: string;
   family: string;
@@ -48,25 +51,31 @@ export interface FitEntry {
   license: string;
   source: Ref;
   digest: string;
+  representations: Representation[];
 }
 
 export type FitOutcome = (typeof FitOutcome)[keyof typeof FitOutcome];
 export declare const FitOutcome: Readonly<{ Fitted: "fitted"; Invalid: "invalid"; Unavailable: "unavailable"; Forbidden: "forbidden" }>;
 
 // fitted carries the catalogue version and every entry of the use in rank
-// order, strongest first; the first entry that fits or is served is the pick.
-// pool_bytes is what a new card:0 lease could take now without a yield: the
-// lease book's free amount (RES-L2), net of measured use and the unoccupied
-// part of every live lease. A card carved from memory, or one the instrument
-// cannot read, takes the machine's memory pool. Every other outcome carries an
-// empty version, a zero pool and no entries. invalid is a use the catalogue
-// does not list; unavailable is a pool or offer read that could not answer;
-// forbidden is a receiving boundary or policy refusal.
+// order, strongest first. pick is the index of the first entry in rank order
+// that this machine serves or that fits here, and smallest the index of the
+// entry this machine could run with the least need; an entry a paired runtime
+// serves is neither. Each is absent when there is none. pool_bytes is what a
+// new card:0 lease could take now without a yield: the lease book's free amount
+// (RES-L2), net of measured use and the unoccupied part of every live lease. A
+// card carved from memory, or one the instrument cannot read, takes the
+// machine's memory pool. Every other outcome carries an empty version, a zero
+// pool and no entries. invalid is a use the catalogue does not list;
+// unavailable is a pool or offer read that could not answer; forbidden is a
+// receiving boundary or policy refusal.
 export interface FitResult {
   outcome: FitOutcome;
   catalogVersion: string;
   poolBytes: bigint;
   entries: FitEntry[];
+  pick: bigint | undefined;
+  smallest: bigint | undefined;
 }
 
 // JsonRecords maps each record name toJson and fromJson take to its type.
@@ -74,8 +83,11 @@ export interface JsonRecords {
   Ref: Ref;
   LookupResult: LookupResult;
   ManifestResult: ManifestResult;
+  Representation: Representation;
   FitEntry: FitEntry;
   FitResult: FitResult;
+  RecipeFit: RecipeFit;
+  RecipeFitResult: RecipeFitResult;
 }
 
 export type LookupOutcome = (typeof LookupOutcome)[keyof typeof LookupOutcome];
@@ -111,6 +123,8 @@ export declare class ModelCatalogClient {
   constructor(transport: FrameTransport);
   /** Rank the catalogue's entries for use against this machine and the families runtimes already serve. Reads abstraction.resource/table@1 and abstraction.router/router@1 Offer, which include paired runtimes. Reads no weight file, sends no request to a registry, submits no job and changes nothing. */
   fit(use: CatalogUse): Promise<FitResult>;
+  /** Rank the catalogue's whole-task recipes for use against this machine, as Fit ranks single-file entries. width, height and frames describe the task and select a measured preset; zero asks for no estimate. Reads abstraction.resource/table@1, abstraction.router/router@1 Offer and abstraction.storage/inventory@1 Find. Reads no weight file, submits no job and changes nothing. */
+  fitRecipes(use: CatalogUse, width: bigint, height: bigint, frames: bigint): Promise<RecipeFitResult>;
 }
 
 export declare const ModelCatalogService: Readonly<{ wireName: "abstraction.model/catalog@1"; Client: typeof ModelCatalogClient }>;
@@ -131,6 +145,40 @@ export declare class ModelResolverClient {
 }
 
 export declare const ModelResolverService: Readonly<{ wireName: "abstraction.model/resolver@1"; Client: typeof ModelResolverClient }>;
+
+// One ranked whole-task recipe for the asked use: a model set and engine that
+// run the task together. recipe is the name a runtime's router offers for it,
+// and title its display name. fit and availability follow MODEL-K2 with
+// need_bytes the recipe's measured peak. complete is true when the storage
+// inventory records every member file of the recipe in some store of this
+// computer or its download archive; it names no file, store or path.
+// download_bytes is 0 when complete and the members' total size otherwise.
+// estimate_seconds is present only when the asked width, height and frames
+// equal a preset the recipe's owner measured on its reviewed engine, and is
+// that measured time; any other shape omits it.
+export interface RecipeFit {
+  recipe: string;
+  title: string;
+  fit: Fit | (string & {});
+  availability: Availability;
+  needBytes: bigint;
+  downloadBytes: bigint;
+  complete: boolean;
+  estimateSeconds: bigint | undefined;
+}
+
+// fitted carries the catalogue version and every recipe the catalogue lists for
+// the use, in catalogue rank order. pick is the index of the first recipe that
+// is complete and fits, else the first that is complete and slow, else the
+// first that fits; absent when there is none. Other outcomes carry an empty
+// version, a zero pool and no recipes, as FitResult does.
+export interface RecipeFitResult {
+  outcome: FitOutcome;
+  catalogVersion: string;
+  poolBytes: bigint;
+  recipes: RecipeFit[];
+  pick: bigint | undefined;
+}
 
 // Native model reference: hf uses repository, revision, optional quant or
 // explicit file; ollama uses repository and tag revision. Empty revision means
@@ -156,13 +204,30 @@ export declare class Refusal extends Error {
   offset: number;
 }
 
+// One representation of a catalogue entry's file. digest (sha256:<hex>) and
+// size are the representation's own bytes; a plain representation's digest is
+// the entry's digest. For oa-archive, entry is the zip entry name inside the
+// archive that holds the file, never a path, and encodings the unit encodings
+// it uses beside stored. The entry's digest stays the decoded file's: fit,
+// router aliases and rights see one model file.
+export interface Representation {
+  kind: RepresentationKind | (string & {});
+  digest: string;
+  size: bigint;
+  entry: string;
+  encodings: string[];
+}
+
+export type RepresentationKind = (typeof RepresentationKind)[keyof typeof RepresentationKind];
+export declare const RepresentationKind: Readonly<{ Plain: "plain"; OaArchive: "oa-archive" }>;
+
 export declare class ServiceError extends Error {
   constructor(code: string, message?: string);
   code: string;
 }
 
 export type ServiceErrorCode = (typeof ServiceErrorCode)[keyof typeof ServiceErrorCode];
-export declare const ServiceErrorCode: Readonly<{ HandlerError: "handler_error"; InvalidResult: "invalid_result"; UnknownVersion: "unknown_version"; UnknownService: "unknown_service"; UnknownMethod: "unknown_method"; WrongMode: "wrong_mode" }>;
+export declare const ServiceErrorCode: Readonly<{ HandlerError: "handler_error"; InvalidResult: "invalid_result"; UnknownVersion: "unknown_version"; UnknownService: "unknown_service"; UnknownMethod: "unknown_method"; WrongMode: "wrong_mode"; Internal: "internal" }>;
 
 export declare function decode(data: Uint8Array): Ref;
 
@@ -174,7 +239,13 @@ export declare function decodeLookupResult(data: Uint8Array): LookupResult;
 
 export declare function decodeManifestResult(data: Uint8Array): ManifestResult;
 
+export declare function decodeRecipeFit(data: Uint8Array): RecipeFit;
+
+export declare function decodeRecipeFitResult(data: Uint8Array): RecipeFitResult;
+
 export declare function decodeRef(data: Uint8Array): Ref;
+
+export declare function decodeRepresentation(data: Uint8Array): Representation;
 
 export declare function encode(v: Ref): Uint8Array;
 
@@ -186,9 +257,21 @@ export declare function encodeLookupResult(v: LookupResult): Uint8Array;
 
 export declare function encodeManifestResult(v: ManifestResult): Uint8Array;
 
+export declare function encodeRecipeFit(v: RecipeFit): Uint8Array;
+
+export declare function encodeRecipeFitResult(v: RecipeFitResult): Uint8Array;
+
 export declare function encodeRef(v: Ref): Uint8Array;
 
+export declare function encodeRepresentation(v: Representation): Uint8Array;
+
 export declare const fromJson: <K extends keyof JsonRecords>(kind: K, data: Uint8Array) => JsonRecords[K];
+
+export declare const modelCatalogContract: "abstraction.model/catalog@1";
+
+export declare const modelManifestContract: "abstraction.model/manifest@1";
+
+export declare const modelResolverContract: "abstraction.model/resolver@1";
 
 export declare function newFitEntry(): FitEntry;
 
@@ -198,9 +281,21 @@ export declare function newLookupResult(): LookupResult;
 
 export declare function newManifestResult(): ManifestResult;
 
+export declare function newRecipeFit(): RecipeFit;
+
+export declare function newRecipeFitResult(): RecipeFitResult;
+
 export declare function newRef(): Ref;
 
+export declare function newRepresentation(): Representation;
+
 export declare const registryOperations: readonly ["Add", "SetLocal", "Resolve"];
+
+export declare function resolveModelCatalog(machine: { resolveService(contract: string, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote"; waitMs?: number }): Promise<FrameTransport> }, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote" }): Promise<ModelCatalogClient>;
+
+export declare function resolveModelManifest(machine: { resolveService(contract: string, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote"; waitMs?: number }): Promise<FrameTransport> }, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote" }): Promise<ModelManifestClient>;
+
+export declare function resolveModelResolver(machine: { resolveService(contract: string, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote"; waitMs?: number }): Promise<FrameTransport> }, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote" }): Promise<ModelResolverClient>;
 
 export declare const resolverOperations: readonly ["Registry", "Resolve"];
 
