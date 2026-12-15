@@ -833,6 +833,33 @@ func (v RepresentationKind) Known() bool {
 	return false
 }
 
+// PoolEvidence is an open vocabulary: a reader keeps a word it has never heard, so
+// a value may be none of the constants below. PoolEvidence(word) and string(v)
+// convert between the raw word and the vocabulary.
+type PoolEvidence string
+
+const (
+	PoolEvidenceMeasured  PoolEvidence = "measured"
+	PoolEvidenceEstimated PoolEvidence = "estimated"
+)
+
+// PoolEvidenceValues returns every member of PoolEvidence in declaration order, in a new slice.
+func PoolEvidenceValues() []PoolEvidence {
+	return []PoolEvidence{PoolEvidenceMeasured, PoolEvidenceEstimated}
+}
+
+// IsKnown reports whether v is a declared member of PoolEvidence.
+func (v PoolEvidence) IsKnown() bool { return v.Known() }
+
+// Known reports whether v is a member of PoolEvidence.
+func (v PoolEvidence) Known() bool {
+	switch v {
+	case PoolEvidenceMeasured, PoolEvidenceEstimated:
+		return true
+	}
+	return false
+}
+
 // ServiceErrorCode is an open vocabulary: a reader keeps a word it has never heard, so
 // a value may be none of the constants below. ServiceErrorCode(word) and string(v)
 // convert between the raw word and the vocabulary.
@@ -1469,11 +1496,12 @@ type Ref struct {
 }
 
 // Request is present exactly when outcome is resolved. Unavailable reports an
-// unsuccessful lookup without declaring it transient or permanent.
-// Unsupported_mapping preserves the refusal to discard native source metadata,
-// secret values, private locations or destination authority; a Ref credential
-// the applier refuses also reads unsupported_mapping, and an applier that
-// cannot answer reads unavailable. No job is submitted by lookup.
+// unsuccessful lookup without declaring it transient or permanent; a model the
+// registry does not have reads unavailable. Unsupported_mapping preserves the
+// refusal to discard native source metadata, secret values, private locations
+// or destination authority; a Ref credential the applier refuses also reads
+// unsupported_mapping, and an applier that cannot answer reads unavailable. No
+// job is submitted by lookup.
 type LookupResult struct {
 	Outcome LookupOutcome
 	Request *oaImported0
@@ -1552,6 +1580,7 @@ type FitResult struct {
 	Entries        []FitEntry
 	Pick           *int64
 	Smallest       *int64
+	PoolEvidence   *PoolEvidence
 }
 
 // One ranked whole-task recipe for the asked use: a model set and engine that
@@ -1586,6 +1615,7 @@ type RecipeFitResult struct {
 	PoolBytes      int64
 	Recipes        []RecipeFit
 	Pick           *int64
+	PoolEvidence   *PoolEvidence
 }
 
 // The one refusal record every OA service carries beside a refusing outcome
@@ -2038,6 +2068,14 @@ func encFitResult(out []byte, v *FitResult, depth int) []byte {
 		out = append(out, ':', ' ')
 		out = num(out, *v.Smallest)
 	}
+	if v.PoolEvidence != nil {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "pool_evidence")
+		out = append(out, ':', ' ')
+		out = esc(out, string(*v.PoolEvidence))
+	}
 	out = append(out, '\n')
 	out = pad(out, depth)
 	return append(out, '}')
@@ -2169,6 +2207,14 @@ func encRecipeFitResult(out []byte, v *RecipeFitResult, depth int) []byte {
 		out = esc(out, "pick")
 		out = append(out, ':', ' ')
 		out = num(out, *v.Pick)
+	}
+	if v.PoolEvidence != nil {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "pool_evidence")
+		out = append(out, ':', ' ')
+		out = esc(out, string(*v.PoolEvidence))
 	}
 	out = append(out, '\n')
 	out = pad(out, depth)
@@ -4327,6 +4373,17 @@ func (r *reader) decodeFitResult() (*FitResult, error) {
 					return nil, err
 				}
 				v.Smallest = &x
+			case "pool_evidence":
+				if seen&64 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 64
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				word := PoolEvidence(x)
+				v.PoolEvidence = &word
 			default:
 				if unknownKeys[key] {
 					return nil, r.refuse("duplicate_key")
@@ -4617,6 +4674,17 @@ func (r *reader) decodeRecipeFitResult() (*RecipeFitResult, error) {
 					return nil, err
 				}
 				v.Pick = &x
+			case "pool_evidence":
+				if seen&32 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 32
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				word := PoolEvidence(x)
+				v.PoolEvidence = &word
 			default:
 				if unknownKeys[key] {
 					return nil, r.refuse("duplicate_key")
@@ -7679,7 +7747,7 @@ func (d *ModelCatalogDispatcher) ServiceContract() string { return "abstraction.
 
 // DescribeServiceDefinitionHash is gen --hash over the canonical service definition.
 func (d *ModelCatalogDispatcher) DescribeServiceDefinitionHash() string {
-	return "sha256:a6cf4fdd2046c707eb896b0a68fb0056d51831b7e03bfa4d6c94e77f9ca3908d"
+	return "sha256:7b0ee9f4d2997730f7f61b60b4a19e1f9d82946a73b249b985303c82c063f69e"
 }
 func (d *ModelCatalogDispatcher) WriteFrame(frame []byte) error {
 	v, err := servicePayload(frame)

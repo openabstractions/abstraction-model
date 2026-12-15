@@ -376,6 +376,15 @@ pub mod representation_kind {
     pub const ALL: [&str; 2] = [PLAIN, OA_ARCHIVE];
 }
 
+/// Names of the open vocabulary PoolEvidence. A reader keeps a name it has never heard
+/// of, so fields carry `String` and a match needs an arm for the rest.
+pub mod pool_evidence {
+    pub const MEASURED: &str = "measured";
+    pub const ESTIMATED: &str = "estimated";
+    /// Every name this definition declares, in declaration order.
+    pub const ALL: [&str; 2] = [MEASURED, ESTIMATED];
+}
+
 /// Names of the open vocabulary ServiceErrorCode. A reader keeps a name it has never heard
 /// of, so fields carry `String` and a match needs an arm for the rest.
 pub mod service_error_code {
@@ -414,11 +423,12 @@ pub struct Ref {
 }
 
 /// Request is present exactly when outcome is resolved. Unavailable reports an
-/// unsuccessful lookup without declaring it transient or permanent.
-/// Unsupported_mapping preserves the refusal to discard native source metadata,
-/// secret values, private locations or destination authority; a Ref credential
-/// the applier refuses also reads unsupported_mapping, and an applier that
-/// cannot answer reads unavailable. No job is submitted by lookup.
+/// unsuccessful lookup without declaring it transient or permanent; a model the
+/// registry does not have reads unavailable. Unsupported_mapping preserves the
+/// refusal to discard native source metadata, secret values, private locations
+/// or destination authority; a Ref credential the applier refuses also reads
+/// unsupported_mapping, and an applier that cannot answer reads unavailable. No
+/// job is submitted by lookup.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LookupResult {
     pub outcome: LookupOutcome,
@@ -502,6 +512,7 @@ pub struct FitResult {
     pub entries: ::std::vec::Vec<FitEntry>,
     pub pick: ::std::option::Option<i64>,
     pub smallest: ::std::option::Option<i64>,
+    pub pool_evidence: ::std::option::Option<::std::string::String>,
 }
 
 /// One ranked whole-task recipe for the asked use: a model set and engine that
@@ -538,6 +549,7 @@ pub struct RecipeFitResult {
     pub pool_bytes: i64,
     pub recipes: ::std::vec::Vec<RecipeFit>,
     pub pick: ::std::option::Option<i64>,
+    pub pool_evidence: ::std::option::Option<::std::string::String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -889,6 +901,14 @@ fn enc_fit_result(out: &mut ::std::vec::Vec<u8>, v: &FitResult, depth: i32) {
         out.extend_from_slice(b": ");
         num(out, *value);
     }
+    if let Some(value) = &v.pool_evidence {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "pool_evidence");
+        out.extend_from_slice(b": ");
+        esc(out, value);
+    }
     out.push(b'\n');
     pad(out, depth);
     out.push(b'}');
@@ -996,6 +1016,14 @@ fn enc_recipe_fit_result(out: &mut ::std::vec::Vec<u8>, v: &RecipeFitResult, dep
         esc(out, "pick");
         out.extend_from_slice(b": ");
         num(out, *value);
+    }
+    if let Some(value) = &v.pool_evidence {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "pool_evidence");
+        out.extend_from_slice(b": ");
+        esc(out, value);
     }
     out.push(b'\n');
     pad(out, depth);
@@ -2037,6 +2065,7 @@ fn decode_fit_result(r: &mut Reader) -> ::std::result::Result<FitResult, Refusal
     let mut field_entries: ::std::vec::Vec<FitEntry> = ::std::default::Default::default();
     let mut field_pick: ::std::option::Option<i64> = None;
     let mut field_smallest: ::std::option::Option<i64> = None;
+    let mut field_pool_evidence: ::std::option::Option<::std::string::String> = None;
     let mut unknown_keys: ::std::collections::BTreeMap<::std::string::String, bool> = ::std::collections::BTreeMap::new();
     let mut seen: u32 = 0;
     r.skip_ws();
@@ -2096,6 +2125,13 @@ fn decode_fit_result(r: &mut Reader) -> ::std::result::Result<FitResult, Refusal
                     seen |= 32;
                     field_smallest = Some(r.integer(i64::MIN, i64::MAX)?);
                 }
+                "pool_evidence" => {
+                    if seen & 64 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 64;
+                    field_pool_evidence = Some(r.string()?);
+                }
                 _ => {
                     if unknown_keys.insert(key, true).is_some() { return r.refuse("duplicate_key"); }
                     r.skip_value()?;
@@ -2130,6 +2166,7 @@ fn decode_fit_result(r: &mut Reader) -> ::std::result::Result<FitResult, Refusal
         entries: field_entries,
         pick: field_pick,
         smallest: field_smallest,
+        pool_evidence: field_pool_evidence,
     })
 }
 
@@ -2276,6 +2313,7 @@ fn decode_recipe_fit_result(r: &mut Reader) -> ::std::result::Result<RecipeFitRe
     let mut field_pool_bytes: i64 = ::std::default::Default::default();
     let mut field_recipes: ::std::vec::Vec<RecipeFit> = ::std::default::Default::default();
     let mut field_pick: ::std::option::Option<i64> = None;
+    let mut field_pool_evidence: ::std::option::Option<::std::string::String> = None;
     let mut unknown_keys: ::std::collections::BTreeMap<::std::string::String, bool> = ::std::collections::BTreeMap::new();
     let mut seen: u32 = 0;
     r.skip_ws();
@@ -2328,6 +2366,13 @@ fn decode_recipe_fit_result(r: &mut Reader) -> ::std::result::Result<RecipeFitRe
                     seen |= 16;
                     field_pick = Some(r.integer(i64::MIN, i64::MAX)?);
                 }
+                "pool_evidence" => {
+                    if seen & 32 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 32;
+                    field_pool_evidence = Some(r.string()?);
+                }
                 _ => {
                     if unknown_keys.insert(key, true).is_some() { return r.refuse("duplicate_key"); }
                     r.skip_value()?;
@@ -2361,6 +2406,7 @@ fn decode_recipe_fit_result(r: &mut Reader) -> ::std::result::Result<RecipeFitRe
         pool_bytes: field_pool_bytes,
         recipes: field_recipes,
         pick: field_pick,
+        pool_evidence: field_pool_evidence,
     })
 }
 
@@ -3316,17 +3362,37 @@ fn service_encode<T>(value: &T, check: fn(&T) -> ::std::result::Result<(), Refus
     Ok(data)
 }
 
-fn service_exchange_timed<T: FrameTransport>(transport: &T, mut request: OAServiceFrame) -> ::std::result::Result<::std::vec::Vec<u8>, CallError<T::Error>> {
+/// identity's ipc_client_max_frame: no client binding sends a larger request in
+/// one frame, and a request in parts never carries timeout_ms.
+const SERVICE_CLIENT_MAX_FRAME: usize = 2097152;
+
+fn service_exchange_timed<T: FrameTransport>(transport: &T, request: OAServiceFrame) -> ::std::result::Result<::std::vec::Vec<u8>, CallError<T::Error>> {
+    // One encoded request is the frame that is sent; its arguments go once it is.
     let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-    request.timeout_ms = Some(0);
-    let timed = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-    // The closed, depth-zero envelope writes timeout_ms last. Anchor the
-    // split after the arguments, which can contain opaque JSON.
-    let prefix = timed.strip_suffix(b"\"timeout_ms\": 0\n}").ok_or_else(|| {
-        CallError::Refusal(Refusal { word: "malformed", offset: timed.len() })
-    })?;
-    let value = prefix.len() + b"\"timeout_ms\": ".len();
-    transport.exchange_frame_timed(&frame, &timed[..value], &timed[value + 1..]).map_err(CallError::Transport)
+    drop(request);
+    // The closed, depth-zero envelope writes timeout_ms last, in place of the
+    // closing LF and }. A small request shows those bytes up to the value.
+    let probe = |timeout_ms: ::std::option::Option<i64>| {
+        let request = OAServiceFrame { version: 1, service: "a.b/c@1".into(), method: "M".into(), arguments: b"{}".to_vec(), timeout_ms };
+        service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame)
+    };
+    let plain = probe(None).map_err(CallError::Refusal)?;
+    let timed = probe(Some(0)).map_err(CallError::Refusal)?;
+    let malformed = || CallError::Refusal(Refusal { word: "malformed", offset: frame.len() });
+    let cut = plain.len().checked_sub(2).ok_or_else(malformed)?;
+    if !plain.ends_with(b"\n}") || !frame.ends_with(b"\n}") || !timed.starts_with(&plain[..cut]) || !timed.ends_with(b"\"timeout_ms\": 0\n}") {
+        return Err(malformed());
+    }
+    let (insert, tail) = (&timed[cut..timed.len() - 3], &timed[timed.len() - 2..]);
+    // A transport that reads timeout_ms gets the timed form only for a request
+    // that fits one frame.
+    if frame.len() + insert.len() + 10 > SERVICE_CLIENT_MAX_FRAME {
+        return transport.exchange_frame(&frame).map_err(CallError::Transport);
+    }
+    let mut head = ::std::vec::Vec::with_capacity(frame.len() - 2 + insert.len());
+    head.extend_from_slice(&frame[..frame.len() - 2]);
+    head.extend_from_slice(insert);
+    transport.exchange_frame_timed(&frame, &head, tail).map_err(CallError::Transport)
 }
 
 /// Same-account identity-bound model lookup through explicitly configured

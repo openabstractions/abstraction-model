@@ -8,7 +8,7 @@ import (
 	"github.com/openabstractions/abstraction-identity/listen"
 	model "github.com/openabstractions/abstraction-model/go"
 	wire "github.com/openabstractions/abstraction-model/go/abstraction/model/api"
-	"github.com/openabstractions/abstraction-model/go/client"
+	client "github.com/openabstractions/abstraction-model/go/abstraction/model/api"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -32,7 +32,20 @@ func (r resolverFunc) Resolve(ctx context.Context, ref model.Ref) (download.Spec
 func fixtureSpec() download.Spec {
 	return download.Spec{Artifact: download.Artifact{Digest: "sha256:" + strings.Repeat("a", 64), Size: 12}, Sources: []download.Source{{Scheme: "https", Locator: "https://example.invalid/model.gguf"}}}
 }
-func liveHost(t *testing.T, reg *model.Registry, wrongUser bool) (*Host, *client.Client) {
+func liveHost(t *testing.T, reg *model.Registry, wrongUser bool) (*Host, *client.ModelResolverClient) {
+	t.Helper()
+	return liveHostWithPolicy(t, reg, wrongUser, nil)
+}
+
+// liveHostWithPolicy is liveHost with policy enabled before Serve starts.
+func liveHostWithPolicy(t *testing.T, reg *model.Registry, wrongUser bool, policy LookupPolicy) (*Host, *client.ModelResolverClient) {
+	t.Helper()
+	h, transport := liveHostTransport(t, reg, wrongUser, policy)
+	return h, client.NewModelResolverClient(transport)
+}
+
+// liveHostTransport serves reg and returns the host's frame client.
+func liveHostTransport(t *testing.T, reg *model.Registry, wrongUser bool, policy LookupPolicy) (*Host, listen.FrameClient) {
 	t.Helper()
 	if runtime.GOOS == "darwin" {
 		t.Skip("Program process/path evidence is not implemented on macOS")
@@ -44,6 +57,11 @@ func liveHost(t *testing.T, reg *model.Registry, wrongUser bool) (*Host, *client
 	}
 	if wrongUser {
 		h.owner = "different-principal"
+	}
+	if policy != nil {
+		if err := h.EnablePolicy(policy); err != nil {
+			t.Fatal(err)
+		}
 	}
 	done := make(chan error, 1)
 	go func() { done <- h.Serve(context.Background()) }()
@@ -58,7 +76,7 @@ func liveHost(t *testing.T, reg *model.Registry, wrongUser bool) (*Host, *client
 			t.Error("model host failed to stop")
 		}
 	})
-	return h, client.NewWithTransport(listen.FrameClient{Endpoint: endpoint})
+	return h, listen.FrameClient{Endpoint: endpoint}
 }
 func TestGeneratedModelLookupPreservesTypedReference(t *testing.T) {
 	want := model.Ref{Registry: "fixture", Repo: "opaque", Revision: "r1", Quant: "q", File: "f"}
@@ -71,7 +89,7 @@ func TestGeneratedModelLookupPreservesTypedReference(t *testing.T) {
 		return fixtureSpec(), nil
 	}})
 	_, c := liveHost(t, reg, false)
-	r, e := c.ResolveContext(context.Background(), wire.Ref{Registry: want.Registry, Repo: want.Repo, Revision: want.Revision, Quant: want.Quant, File: want.File})
+	r, e := c.WithContext(context.Background()).Resolve(wire.Ref{Registry: want.Registry, Repo: want.Repo, Revision: want.Revision, Quant: want.Quant, File: want.File})
 	if e != nil || r.Outcome != wire.LookupOutcomeResolved || r.Request == nil {
 		t.Fatalf("lookup: %+v %v", r, e)
 	}
@@ -106,7 +124,7 @@ func TestModelAuthorizationAndWaitingBeforeEffects(t *testing.T) {
 	_, c := liveHost(t, reg, false)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, e = c.ResolveContext(ctx, wire.Ref{Registry: "fixture", Repo: "x"}); !errors.Is(e, context.Canceled) {
+	if _, e = c.WithContext(ctx).Resolve(wire.Ref{Registry: "fixture", Repo: "x"}); !errors.Is(e, context.Canceled) {
 		t.Fatal(e)
 	}
 	if calls.Load() != 0 {

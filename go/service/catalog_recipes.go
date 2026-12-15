@@ -11,6 +11,9 @@ import (
 // RecipeSources bind the release names to facts from the recipe owner and to
 // the account's Storage inventory. Present only answers for requested pins.
 type RecipeSources struct {
+	// Rank names the recipes of a use, strongest first: the offers of the
+	// package that makes the use.
+	Rank    func(ctx context.Context, use wire.CatalogUse) (version string, names []string)
 	Lookup  func(name string) (Recipe, bool)
 	Present func(context.Context, []string) (map[string]bool, error)
 }
@@ -44,17 +47,16 @@ func recipeFitRefusal(outcome wire.FitOutcome) wire.RecipeFitResult {
 }
 
 func fitRecipes(ctx context.Context, use wire.CatalogUse, shape RecipeShape, sources CatalogSources) wire.RecipeFitResult {
-	c, err := parseCatalog(catalogDocument)
-	if err != nil || !use.Known() {
-		return recipeFitRefusal(wire.FitOutcomeInvalid)
-	}
-	names, listed := c.Recipes[use.String()]
-	if !listed {
+	if !use.Known() {
 		return recipeFitRefusal(wire.FitOutcomeInvalid)
 	}
 	unavailable := recipeFitRefusal(wire.FitOutcomeUnavailable)
-	if sources.Pool == nil || sources.Served == nil || sources.Recipes.Lookup == nil || sources.Recipes.Present == nil {
+	if sources.Pool == nil || sources.Served == nil || sources.Recipes.Rank == nil || sources.Recipes.Lookup == nil || sources.Recipes.Present == nil {
 		return unavailable
+	}
+	version, names := sources.Recipes.Rank(ctx, use)
+	if len(names) == 0 || len(names) > 64 {
+		return recipeFitRefusal(wire.FitOutcomeInvalid)
 	}
 	pool, err := sources.Pool(ctx)
 	if err != nil || pool < 0 {
@@ -64,7 +66,8 @@ func fitRecipes(ctx context.Context, use wire.CatalogUse, shape RecipeShape, sou
 	if err != nil {
 		return unavailable
 	}
-	out := wire.RecipeFitResult{Outcome: wire.FitOutcomeFitted, CatalogVersion: c.Version, PoolBytes: pool}
+	out := wire.RecipeFitResult{Outcome: wire.FitOutcomeFitted, CatalogVersion: version, PoolBytes: pool,
+		PoolEvidence: poolEvidence(ctx, sources)}
 	var pins []string
 	seen := make(map[string]bool)
 	recipes := make([]Recipe, 0, len(names))

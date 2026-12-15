@@ -27,19 +27,14 @@ import (
 // AI-specific, and the download layer needed the same answer in order to stop
 // making applications invent a destination.
 //
-// So it is now storage.Discover, and this type is the thin AI-shaped thing that
+// So it is now a storage.Stores lookup, and this type is the thin AI-shaped thing that
 // remains: it knows a download.Spec, which the storage layer must never learn
 // about, and it knows that a local copy should outrank the network.
 type Local struct {
 	stores *storage.Stores
 }
 
-// NewLocal looks in whatever content-addressed stores this machine has. Presence
-// is the configuration: a machine without Ollama simply has no Ollama store.
-func NewLocal() *Local { return &Local{stores: storage.New(storage.Discover()...)} }
-
-// NewLocalIn is NewLocal against stores the caller already has, for tests and
-// for anything that has already done discovery.
+// NewLocalIn looks in the stores the caller names.
 func NewLocalIn(s *storage.Stores) *Local { return &Local{stores: s} }
 
 // Hit is one place the wanted bytes already are.
@@ -53,10 +48,10 @@ type Hit struct {
 //
 // It never hashes anything. A file found here is trusted only as far as its
 // store's own naming convention goes — which is exactly why the download layer
-// still verifies whatever it copies. Ollama's blobs hash to their own filenames
-// (C2 measured that), but Ollama does not check them (G3 measured that too), so
-// a corrupt blob in Ollama's store is a real possibility and this must not be
-// the last word on whether the bytes are right.
+// still verifies whatever it copies. A content-addressed store's blobs hash to
+// their own filenames, but its owner may never check them, so a corrupt blob in
+// another program's store is a real possibility and this is never the last word
+// on whether the bytes are right.
 func (l *Local) Find(digest string) []Hit {
 	refs := l.stores.FindAll(digest)
 	hits := make([]Hit, 0, len(refs))
@@ -78,14 +73,14 @@ func (l *Local) Find(digest string) []Hit {
 //
 // The ordering is the whole feature: download.Runner tries sources by priority,
 // so cross-store dedup falls out of a design that was built for delegation, with
-// no special case anywhere. A model already pulled by Ollama does not get
-// downloaded again for ComfyUI — it gets copied, or hardlinked, and verified.
+// no special case anywhere. A model another program already pulled is not
+// downloaded again for a second program; it is copied, or hardlinked, and verified.
 func (l *Local) Augment(spec download.Spec) download.Spec {
 	hits := l.Find(spec.Artifact.Digest)
 	if len(hits) == 0 {
 		return spec
 	}
-	// A resolver may already have named the same file — the Ollama resolver
+	// A resolver may already have named the same file — a foreign-store resolver
 	// hands back the very blob this would find. Offering one path twice makes
 	// the caller think there are two copies, and makes a failed source get
 	// retried against itself.

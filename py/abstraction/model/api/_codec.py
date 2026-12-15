@@ -169,6 +169,11 @@ class RepresentationKind(_StrEnum):
     OA_ARCHIVE = "oa-archive"
 
 
+class PoolEvidence(_StrEnum):
+    MEASURED = "measured"
+    ESTIMATED = "estimated"
+
+
 class ServiceErrorCode(_StrEnum):
     HANDLER_ERROR = "handler_error"
     INVALID_RESULT = "invalid_result"
@@ -208,11 +213,12 @@ class Ref:
 @dataclasses.dataclass(kw_only=True)
 class LookupResult:
     """Request is present exactly when outcome is resolved. Unavailable reports an
-    unsuccessful lookup without declaring it transient or permanent.
-    Unsupported_mapping preserves the refusal to discard native source metadata,
-    secret values, private locations or destination authority; a Ref credential
-    the applier refuses also reads unsupported_mapping, and an applier that
-    cannot answer reads unavailable. No job is submitted by lookup."""
+    unsuccessful lookup without declaring it transient or permanent; a model the
+    registry does not have reads unavailable. Unsupported_mapping preserves the
+    refusal to discard native source metadata, secret values, private locations
+    or destination authority; a Ref credential the applier refuses also reads
+    unsupported_mapping, and an applier that cannot answer reads unavailable. No
+    job is submitted by lookup."""
 
     outcome: LookupOutcome | None = None
     request: _dependency_request.Request | None = None
@@ -299,6 +305,7 @@ class FitResult:
     entries: list[FitEntry] = dataclasses.field(default_factory=list)
     pick: int | None = None
     smallest: int | None = None
+    pool_evidence: PoolEvidence | None = None
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -337,6 +344,7 @@ class RecipeFitResult:
     pool_bytes: int = 0
     recipes: list[RecipeFit] = dataclasses.field(default_factory=list)
     pick: int | None = None
+    pool_evidence: PoolEvidence | None = None
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -666,6 +674,9 @@ def _write_fit_result(out, v, depth):
         _size = len(v.entries)
         if _size > 64: raise Refusal("bad_value", 0)
     _closed_enum(FitOutcome, v.outcome)
+    if v.pool_evidence is not None:
+        if not isinstance(v.pool_evidence, str):
+            raise Refusal("wrong_type", 0)
     out += b"{"
     out += b"\n"
     _pad(out, depth + 1)
@@ -704,6 +715,13 @@ def _write_fit_result(out, v, depth):
         _esc(out, "smallest")
         out += b": "
         _num(out, v.smallest)
+    if v.pool_evidence is not None:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "pool_evidence")
+        out += b": "
+        _esc(out, v.pool_evidence)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -793,6 +811,9 @@ def _write_recipe_fit_result(out, v, depth):
         _size = len(v.recipes)
         if _size > 64: raise Refusal("bad_value", 0)
     _closed_enum(FitOutcome, v.outcome)
+    if v.pool_evidence is not None:
+        if not isinstance(v.pool_evidence, str):
+            raise Refusal("wrong_type", 0)
     out += b"{"
     out += b"\n"
     _pad(out, depth + 1)
@@ -824,6 +845,13 @@ def _write_recipe_fit_result(out, v, depth):
         _esc(out, "pick")
         out += b": "
         _num(out, v.pick)
+    if v.pool_evidence is not None:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "pool_evidence")
+        out += b": "
+        _esc(out, v.pool_evidence)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -1789,6 +1817,11 @@ def _read_fit_result(r):
                     raise r.refuse("duplicate_field")
                 seen |= 32
                 v.smallest = r.integer(-9223372036854775808, 9223372036854775807)
+            elif key == "pool_evidence":
+                if seen & 64:
+                    raise r.refuse("duplicate_field")
+                seen |= 64
+                v.pool_evidence = r.string()
             else:
                 if key in unknown_keys:
                     raise r.refuse("duplicate_key")
@@ -1812,6 +1845,8 @@ def _read_fit_result(r):
         v.outcome = FitOutcome(v.outcome)
     except ValueError:
         raise r.refuse("bad_enum") from None
+    if v.pool_evidence is not None:
+        v.pool_evidence = _open_enum(PoolEvidence, v.pool_evidence)
     return v
 
 
@@ -1952,6 +1987,11 @@ def _read_recipe_fit_result(r):
                     raise r.refuse("duplicate_field")
                 seen |= 16
                 v.pick = r.integer(-9223372036854775808, 9223372036854775807)
+            elif key == "pool_evidence":
+                if seen & 32:
+                    raise r.refuse("duplicate_field")
+                seen |= 32
+                v.pool_evidence = r.string()
             else:
                 if key in unknown_keys:
                     raise r.refuse("duplicate_key")
@@ -1975,6 +2015,8 @@ def _read_recipe_fit_result(r):
         v.outcome = FitOutcome(v.outcome)
     except ValueError:
         raise r.refuse("bad_enum") from None
+    if v.pool_evidence is not None:
+        v.pool_evidence = _open_enum(PoolEvidence, v.pool_evidence)
     return v
 
 
@@ -2578,16 +2620,41 @@ def _service_request(service, method, arguments, timeout_ms=None):
     return frame
 
 
+# identity's ipc_client_max_frame: no client binding sends a larger request in
+# one frame, and a request in parts never carries timeout_ms.
+_SERVICE_CLIENT_MAX_FRAME = 2097152
+_SERVICE_TIMED = []
+
+
+def _service_timed():
+    """The bytes the encoder writes in place of a request's closing LF and }
+    when it carries timeout_ms, up to the value, and the closing bytes."""
+    if not _SERVICE_TIMED:
+        plain = _service_request("a.b/c@1", "M", b"{}")
+        timed = _service_request("a.b/c@1", "M", b"{}", timeout_ms=0)
+        # The encoder writes timeout_ms last; split its known final zero only.
+        if not (plain.endswith(b"\n}") and timed.startswith(plain[:-2]) and timed.endswith(b'"timeout_ms": 0\n}')):
+            raise Refusal("missing_field", 0)
+        _SERVICE_TIMED.extend((timed[len(plain) - 2:-3], timed[-2:]))
+    return _SERVICE_TIMED
+
+
 def _service_exchange(transport, service, method, arguments):
+    # One encoded request is the frame that is sent. A transport that reads
+    # timeout_ms gets its timed form only for a request that fits one frame.
     frame = _service_request(service, method, arguments)
     exchange = getattr(transport, "_exchange_frame_timed", None)
     if exchange is None:
         return transport.exchange_frame(frame)
-    timed = _service_request(service, method, arguments, timeout_ms=0)
-    # The encoder writes timeout_ms last. Split its known final zero only.
-    if not timed.endswith(b'"timeout_ms": 0\n}'):
+    insert, tail = _service_timed()
+    limit = getattr(transport, "max_frame", None)
+    if type(limit) is not int or not 0 < limit <= _SERVICE_CLIENT_MAX_FRAME:
+        limit = _SERVICE_CLIENT_MAX_FRAME
+    if len(frame) + len(insert) + 10 > limit:
+        return transport.exchange_frame(frame)
+    if not frame.endswith(tail):
         raise Refusal("missing_field", 0)
-    return exchange(frame, timed[:-3], timed[-2:])
+    return exchange(frame, frame[:-len(tail)] + insert, tail)
 
 
 def _service_check(kind, value, depth=0):
@@ -2849,9 +2916,9 @@ _SERVICE_RECORDS = {
     "ManifestResult": (ManifestResult, [("outcome", "enum", "never"), ("manifest", "OAImported1", "absent"), ("resolved_revision", "string", "never"), ]),
     "Representation": (Representation, [("kind", "enum", "never"), ("digest", "string", "never"), ("size", "i64", "never"), ("entry", "string", "zero"), ("encodings", "list<string>", "zero"), ]),
     "FitEntry": (FitEntry, [("title", "string", "never"), ("family", "string", "never"), ("fit", "enum", "never"), ("availability", "enum", "never"), ("machine", "string", "never"), ("download_bytes", "i64", "never"), ("need_bytes", "i64", "never"), ("context", "i64", "never"), ("license", "string", "never"), ("source", "Ref", "never"), ("digest", "string", "never"), ("representations", "list<Representation>", "zero"), ]),
-    "FitResult": (FitResult, [("outcome", "enum", "never"), ("catalog_version", "string", "never"), ("pool_bytes", "i64", "never"), ("entries", "list<FitEntry>", "never"), ("pick", "i64", "absent"), ("smallest", "i64", "absent"), ]),
+    "FitResult": (FitResult, [("outcome", "enum", "never"), ("catalog_version", "string", "never"), ("pool_bytes", "i64", "never"), ("entries", "list<FitEntry>", "never"), ("pick", "i64", "absent"), ("smallest", "i64", "absent"), ("pool_evidence", "enum", "absent"), ]),
     "RecipeFit": (RecipeFit, [("recipe", "string", "never"), ("title", "string", "never"), ("fit", "enum", "never"), ("availability", "enum", "never"), ("need_bytes", "i64", "never"), ("download_bytes", "i64", "never"), ("complete", "bool", "never"), ("estimate_seconds", "i64", "absent"), ]),
-    "RecipeFitResult": (RecipeFitResult, [("outcome", "enum", "never"), ("catalog_version", "string", "never"), ("pool_bytes", "i64", "never"), ("recipes", "list<RecipeFit>", "never"), ("pick", "i64", "absent"), ]),
+    "RecipeFitResult": (RecipeFitResult, [("outcome", "enum", "never"), ("catalog_version", "string", "never"), ("pool_bytes", "i64", "never"), ("recipes", "list<RecipeFit>", "never"), ("pick", "i64", "absent"), ("pool_evidence", "enum", "absent"), ]),
     "OAModelResolverResolveArguments": (_ModelResolverResolveArguments, [("ref", "Ref", "never"), ]),
     "OAModelManifestResolveArguments": (_ModelManifestResolveArguments, [("ref", "Ref", "never"), ]),
     "OAModelCatalogFitArguments": (_ModelCatalogFitArguments, [("use", "enum", "never"), ]),
@@ -3292,9 +3359,9 @@ _NAMED_RECORDS = {
     "ManifestResult": (ManifestResult, [("outcome", "enum", "never"), ("manifest", "OAImported1", "absent"), ("resolved_revision", "string", "never"), ]),
     "Representation": (Representation, [("kind", "enum", "never"), ("digest", "string", "never"), ("size", "i64", "never"), ("entry", "string", "zero"), ("encodings", "list<string>", "zero"), ]),
     "FitEntry": (FitEntry, [("title", "string", "never"), ("family", "string", "never"), ("fit", "enum", "never"), ("availability", "enum", "never"), ("machine", "string", "never"), ("download_bytes", "i64", "never"), ("need_bytes", "i64", "never"), ("context", "i64", "never"), ("license", "string", "never"), ("source", "Ref", "never"), ("digest", "string", "never"), ("representations", "list<Representation>", "zero"), ]),
-    "FitResult": (FitResult, [("outcome", "enum", "never"), ("catalog_version", "string", "never"), ("pool_bytes", "i64", "never"), ("entries", "list<FitEntry>", "never"), ("pick", "i64", "absent"), ("smallest", "i64", "absent"), ]),
+    "FitResult": (FitResult, [("outcome", "enum", "never"), ("catalog_version", "string", "never"), ("pool_bytes", "i64", "never"), ("entries", "list<FitEntry>", "never"), ("pick", "i64", "absent"), ("smallest", "i64", "absent"), ("pool_evidence", "enum", "absent"), ]),
     "RecipeFit": (RecipeFit, [("recipe", "string", "never"), ("title", "string", "never"), ("fit", "enum", "never"), ("availability", "enum", "never"), ("need_bytes", "i64", "never"), ("download_bytes", "i64", "never"), ("complete", "bool", "never"), ("estimate_seconds", "i64", "absent"), ]),
-    "RecipeFitResult": (RecipeFitResult, [("outcome", "enum", "never"), ("catalog_version", "string", "never"), ("pool_bytes", "i64", "never"), ("recipes", "list<RecipeFit>", "never"), ("pick", "i64", "absent"), ]),
+    "RecipeFitResult": (RecipeFitResult, [("outcome", "enum", "never"), ("catalog_version", "string", "never"), ("pool_bytes", "i64", "never"), ("recipes", "list<RecipeFit>", "never"), ("pick", "i64", "absent"), ("pool_evidence", "enum", "absent"), ]),
 }
 
 

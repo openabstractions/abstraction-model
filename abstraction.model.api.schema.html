@@ -70,7 +70,7 @@
 <div class="wrap"><table>
 <thead><tr><th>kind</th><th>types</th></tr></thead>
 <tbody>
-<tr><td>built in</td><td><code>Availability</code> <code>Fit</code> <code>FitOutcome</code> <code>LookupOutcome</code> <code>ManifestOutcome</code> <code>RepresentationKind</code> <code>bool</code> <code>i64</code> <code>string</code></td></tr>
+<tr><td>built in</td><td><code>Availability</code> <code>Fit</code> <code>FitOutcome</code> <code>LookupOutcome</code> <code>ManifestOutcome</code> <code>PoolEvidence</code> <code>RepresentationKind</code> <code>bool</code> <code>i64</code> <code>string</code></td></tr>
 <tr><td>declared below</td><td><code>Ref</code> <code>content.Manifest</code> <code>request.Request</code></td></tr>
 <tr><td>container <span class="tag">[DEF-T3]</span></td><td><code>list&lt;string&gt;</code></td></tr>
 <tr><td>repeated record <span class="tag">[DEF-A9]</span></td><td><code>list&lt;FitEntry&gt;</code> <code>list&lt;RecipeFit&gt;</code> <code>list&lt;Representation&gt;</code></td></tr>
@@ -153,6 +153,7 @@
 <tr><td>4</td><td><code>entries</code></td><td><code>list&lt;FitEntry&gt;</code></td><td>required; length ..64 entries; refusal <code>bad_value</code></td><td>—</td></tr>
 <tr><td>6</td><td><code>pick</code></td><td><code>i64</code></td><td>optional · omitted when absent</td><td>—</td></tr>
 <tr><td>7</td><td><code>smallest</code></td><td><code>i64</code></td><td>optional · omitted when absent</td><td>—</td></tr>
+<tr><td>8</td><td><code>pool_evidence</code></td><td><code>PoolEvidence</code></td><td>optional · omitted when absent</td><td>—</td></tr>
 </tbody></table></div>
 <h3 id="struct-RecipeFit"><code>RecipeFit</code></h3>
 <p class="meta">unknown fields <code>grant</code></p>
@@ -178,6 +179,7 @@
 <tr><td>3</td><td><code>pool_bytes</code></td><td><code>i64</code></td><td>required</td><td>—</td></tr>
 <tr><td>4</td><td><code>recipes</code></td><td><code>list&lt;RecipeFit&gt;</code></td><td>required; length ..64 entries; refusal <code>bad_value</code></td><td>—</td></tr>
 <tr><td>5</td><td><code>pick</code></td><td><code>i64</code></td><td>optional · omitted when absent</td><td>—</td></tr>
+<tr><td>6</td><td><code>pool_evidence</code></td><td><code>PoolEvidence</code></td><td>optional · omitted when absent</td><td>—</td></tr>
 </tbody></table></div>
 <h2 id="enums">Enumerations <span class="tag">[DEF-T5]</span></h2>
 <p>Enum fields carry JSON strings containing exact member wire spellings, never numeric IDs. Unknown names are preserved with grant and refused as bad_enum with refuse on read and write. Optional absent fields preserve presence separately from an empty string.</p>
@@ -251,6 +253,14 @@
 <tbody>
 <tr><td>1</td><td><code>plain</code></td><td><code>plain</code></td></tr>
 <tr><td>2</td><td><code>oa_archive</code></td><td><code>oa-archive</code></td></tr>
+</tbody></table></div>
+<h3 id="enum-PoolEvidence"><code>PoolEvidence</code></h3>
+<p class="meta">a member this reader does not know is <code>grant</code></p>
+<div class="wrap"><table>
+<thead><tr><th>id</th><th>member</th><th>wire</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>measured</code></td><td><code>measured</code></td></tr>
+<tr><td>2</td><td><code>estimated</code></td><td><code>estimated</code></td></tr>
 </tbody></table></div>
 <h2 id="constants">Constants <span class="tag">[DEF-A6]</span></h2>
 <div class="wrap"><table>

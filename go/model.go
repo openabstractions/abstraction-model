@@ -7,8 +7,8 @@
 // clutter in the generic one:
 //
 //   - **The digest is published, not supplied.** A caller asking for a model
-//     does not know its hash. HuggingFace publishes lfs.sha256; Ollama names its
-//     blobs by digest. This layer's job is to get that number before a byte is
+//     does not know its hash. HuggingFace publishes lfs.sha256; a content-addressed
+//     store names its blobs by digest. This layer's job is to get that number before a byte is
 //     transferred, so the generic layer has something to refuse against. When a
 //     registry will not say, this layer refuses rather than fetching bytes
 //     nobody can check.
@@ -35,7 +35,7 @@ import (
 // One per registry. The interface is small because everything hard — resume,
 // verification, delegation, ownership — already belongs to the layers below.
 type Resolver interface {
-	// Registry is the ref scheme this handles: "hf", "ollama", or a provider's
+	// Registry is the ref scheme this handles: a built-in scheme or a provider's
 	// own scheme. For other schemes, Ref.Repo is the opaque locator after ://;
 	// the resolver interprets its syntax. Built-in schemes retain ParseRef rules.
 	Registry() string
@@ -46,7 +46,7 @@ type Resolver interface {
 }
 
 // LocalResolver is a Resolver that answers from this machine's own files, as
-// Ollama reads its local store: a reference it resolves names a file the
+// a foreign-store resolver reads another program's store: a reference it resolves names a file the
 // resolving process opens.
 type LocalResolver interface {
 	Resolver
@@ -80,10 +80,6 @@ type Registry struct {
 	local     *Local
 }
 
-func NewRegistry(rs ...Resolver) *Registry {
-	return &Registry{resolvers: rs, local: NewLocal()}
-}
-
 // NewServiceRegistry selects providers without discovering local stores. Configure
 // the registry before serving concurrent lookups; Add and SetLocal are setup APIs.
 func NewServiceRegistry(rs ...Resolver) *Registry {
@@ -92,9 +88,6 @@ func NewServiceRegistry(rs ...Resolver) *Registry {
 
 var ErrNoResolver = errors.New("model registry unavailable")
 var ErrMissingDigest = errors.New("model mapping has no digest")
-
-// Default is every resolver that needs no configuration.
-func Default() *Registry { return NewRegistry(HF{}, Ollama{}) }
 
 func (r *Registry) Add(x Resolver) { r.resolvers = append(r.resolvers, x) }
 
@@ -110,7 +103,7 @@ func (r *Registry) Resolve(ctx context.Context, refStr string) (download.Spec, e
 		return download.Spec{}, fmt.Errorf("model: %q needs a scheme and a nonempty locator", refStr)
 	}
 	ref := Ref{Registry: scheme, Repo: locator}
-	if scheme == "hf" || scheme == "ollama" {
+	if scheme == "hf" || scheme == foreignStoreScheme {
 		var err error
 		ref, err = ParseRef(refStr)
 		if err != nil {

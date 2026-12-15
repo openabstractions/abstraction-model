@@ -4,7 +4,7 @@ package client
 
 import (
 	contract0 "github.com/openabstractions/abstraction-download/go/abstraction/download/request"
-	wire "github.com/openabstractions/abstraction-model/go/abstraction/model/api"
+	contract1 "github.com/openabstractions/abstraction-model/go/abstraction/model/api"
 )
 
 type Artifact = contract0.Artifact
@@ -19,74 +19,81 @@ func ParseNetwork(word string) (Network, bool) { return contract0.ParseNetwork(w
 
 type Request = contract0.Request
 type Source = contract0.Source
-type Availability = wire.Availability
+type Availability = contract1.Availability
 
-const AvailabilityDownload = wire.AvailabilityDownload
-const AvailabilityServed = wire.AvailabilityServed
+const AvailabilityDownload = contract1.AvailabilityDownload
+const AvailabilityServed = contract1.AvailabilityServed
 
-func AvailabilityValues() []Availability                 { return wire.AvailabilityValues() }
-func ParseAvailability(word string) (Availability, bool) { return wire.ParseAvailability(word) }
+func AvailabilityValues() []Availability                 { return contract1.AvailabilityValues() }
+func ParseAvailability(word string) (Availability, bool) { return contract1.ParseAvailability(word) }
 
-type CatalogUse = wire.CatalogUse
+type CatalogUse = contract1.CatalogUse
 
-const CatalogUseChat = wire.CatalogUseChat
-const CatalogUseCode = wire.CatalogUseCode
-const CatalogUseVision = wire.CatalogUseVision
-const CatalogUseEmbed = wire.CatalogUseEmbed
-const CatalogUseImage = wire.CatalogUseImage
-const CatalogUseVideo = wire.CatalogUseVideo
+const CatalogUseChat = contract1.CatalogUseChat
+const CatalogUseCode = contract1.CatalogUseCode
+const CatalogUseVision = contract1.CatalogUseVision
+const CatalogUseEmbed = contract1.CatalogUseEmbed
+const CatalogUseImage = contract1.CatalogUseImage
+const CatalogUseVideo = contract1.CatalogUseVideo
 
-func CatalogUseValues() []CatalogUse                 { return wire.CatalogUseValues() }
-func ParseCatalogUse(word string) (CatalogUse, bool) { return wire.ParseCatalogUse(word) }
+func CatalogUseValues() []CatalogUse                 { return contract1.CatalogUseValues() }
+func ParseCatalogUse(word string) (CatalogUse, bool) { return contract1.ParseCatalogUse(word) }
 
-type Fit = wire.Fit
+type Fit = contract1.Fit
 
-const FitFits = wire.FitFits
-const FitSlow = wire.FitSlow
-const FitNo = wire.FitNo
+const FitFits = contract1.FitFits
+const FitSlow = contract1.FitSlow
+const FitNo = contract1.FitNo
 
-func FitValues() []Fit { return wire.FitValues() }
+func FitValues() []Fit { return contract1.FitValues() }
 
-type FitEntry = wire.FitEntry
-type FitOutcome = wire.FitOutcome
+type FitEntry = contract1.FitEntry
+type FitOutcome = contract1.FitOutcome
 
-const FitOutcomeFitted = wire.FitOutcomeFitted
-const FitOutcomeInvalid = wire.FitOutcomeInvalid
-const FitOutcomeUnavailable = wire.FitOutcomeUnavailable
-const FitOutcomeForbidden = wire.FitOutcomeForbidden
+const FitOutcomeFitted = contract1.FitOutcomeFitted
+const FitOutcomeInvalid = contract1.FitOutcomeInvalid
+const FitOutcomeUnavailable = contract1.FitOutcomeUnavailable
+const FitOutcomeForbidden = contract1.FitOutcomeForbidden
 
-func FitOutcomeValues() []FitOutcome                 { return wire.FitOutcomeValues() }
-func ParseFitOutcome(word string) (FitOutcome, bool) { return wire.ParseFitOutcome(word) }
+func FitOutcomeValues() []FitOutcome                 { return contract1.FitOutcomeValues() }
+func ParseFitOutcome(word string) (FitOutcome, bool) { return contract1.ParseFitOutcome(word) }
 
-type LookupOutcome = wire.LookupOutcome
+type LookupOutcome = contract1.LookupOutcome
 
-const LookupOutcomeResolved = wire.LookupOutcomeResolved
-const LookupOutcomeInvalid = wire.LookupOutcomeInvalid
-const LookupOutcomeUnavailable = wire.LookupOutcomeUnavailable
-const LookupOutcomeUnsupportedMapping = wire.LookupOutcomeUnsupportedMapping
-const LookupOutcomeForbidden = wire.LookupOutcomeForbidden
+const LookupOutcomeResolved = contract1.LookupOutcomeResolved
+const LookupOutcomeInvalid = contract1.LookupOutcomeInvalid
+const LookupOutcomeUnavailable = contract1.LookupOutcomeUnavailable
+const LookupOutcomeUnsupportedMapping = contract1.LookupOutcomeUnsupportedMapping
+const LookupOutcomeForbidden = contract1.LookupOutcomeForbidden
 
-func LookupOutcomeValues() []LookupOutcome                 { return wire.LookupOutcomeValues() }
-func ParseLookupOutcome(word string) (LookupOutcome, bool) { return wire.ParseLookupOutcome(word) }
+func LookupOutcomeValues() []LookupOutcome                 { return contract1.LookupOutcomeValues() }
+func ParseLookupOutcome(word string) (LookupOutcome, bool) { return contract1.ParseLookupOutcome(word) }
 
-type RecipeFit = wire.RecipeFit
-type Representation = wire.Representation
-type RepresentationKind = wire.RepresentationKind
+type PoolEvidence = contract1.PoolEvidence
 
-const RepresentationKindPlain = wire.RepresentationKindPlain
-const RepresentationKindOAArchive = wire.RepresentationKindOAArchive
+const PoolEvidenceMeasured = contract1.PoolEvidenceMeasured
+const PoolEvidenceEstimated = contract1.PoolEvidenceEstimated
 
-func RepresentationKindValues() []RepresentationKind { return wire.RepresentationKindValues() }
+func PoolEvidenceValues() []PoolEvidence { return contract1.PoolEvidenceValues() }
 
-type ServiceError = wire.ServiceError
-type ServiceErrorCode = wire.ServiceErrorCode
+type RecipeFit = contract1.RecipeFit
+type Representation = contract1.Representation
+type RepresentationKind = contract1.RepresentationKind
 
-const ServiceErrorCodeHandlerError = wire.ServiceErrorCodeHandlerError
-const ServiceErrorCodeInvalidResult = wire.ServiceErrorCodeInvalidResult
-const ServiceErrorCodeUnknownVersion = wire.ServiceErrorCodeUnknownVersion
-const ServiceErrorCodeUnknownService = wire.ServiceErrorCodeUnknownService
-const ServiceErrorCodeUnknownMethod = wire.ServiceErrorCodeUnknownMethod
-const ServiceErrorCodeWrongMode = wire.ServiceErrorCodeWrongMode
-const ServiceErrorCodeInternal = wire.ServiceErrorCodeInternal
+const RepresentationKindPlain = contract1.RepresentationKindPlain
+const RepresentationKindOAArchive = contract1.RepresentationKindOAArchive
 
-func ServiceErrorCodeValues() []ServiceErrorCode { return wire.ServiceErrorCodeValues() }
+func RepresentationKindValues() []RepresentationKind { return contract1.RepresentationKindValues() }
+
+type ServiceError = contract1.ServiceError
+type ServiceErrorCode = contract1.ServiceErrorCode
+
+const ServiceErrorCodeHandlerError = contract1.ServiceErrorCodeHandlerError
+const ServiceErrorCodeInvalidResult = contract1.ServiceErrorCodeInvalidResult
+const ServiceErrorCodeUnknownVersion = contract1.ServiceErrorCodeUnknownVersion
+const ServiceErrorCodeUnknownService = contract1.ServiceErrorCodeUnknownService
+const ServiceErrorCodeUnknownMethod = contract1.ServiceErrorCodeUnknownMethod
+const ServiceErrorCodeWrongMode = contract1.ServiceErrorCodeWrongMode
+const ServiceErrorCodeInternal = contract1.ServiceErrorCodeInternal
+
+func ServiceErrorCodeValues() []ServiceErrorCode { return contract1.ServiceErrorCodeValues() }

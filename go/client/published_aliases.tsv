@@ -1,0 +1,22 @@
+# Published alias roots of this Go client (contract.go), one per line: alias
+# name, tab, generated import path and type. The generator keeps every alias
+# listed here, with its constants, Values and Parse functions: the names
+# v0.9.0 and later published (idl/gen --go-client-alias-roots). Only a row
+# in idl/compat_removed.tsv removes one.
+Artifact	github.com/openabstractions/abstraction-download/go/abstraction/download/request.Artifact
+Availability	github.com/openabstractions/abstraction-model/go/abstraction/model/api.Availability
+CatalogUse	github.com/openabstractions/abstraction-model/go/abstraction/model/api.CatalogUse
+Constraints	github.com/openabstractions/abstraction-download/go/abstraction/download/request.Constraints
+Fit	github.com/openabstractions/abstraction-model/go/abstraction/model/api.Fit
+FitEntry	github.com/openabstractions/abstraction-model/go/abstraction/model/api.FitEntry
+FitOutcome	github.com/openabstractions/abstraction-model/go/abstraction/model/api.FitOutcome
+LookupOutcome	github.com/openabstractions/abstraction-model/go/abstraction/model/api.LookupOutcome
+Network	github.com/openabstractions/abstraction-download/go/abstraction/download/request.Network
+PoolEvidence	github.com/openabstractions/abstraction-model/go/abstraction/model/api.PoolEvidence
+RecipeFit	github.com/openabstractions/abstraction-model/go/abstraction/model/api.RecipeFit
+Representation	github.com/openabstractions/abstraction-model/go/abstraction/model/api.Representation
+RepresentationKind	github.com/openabstractions/abstraction-model/go/abstraction/model/api.RepresentationKind
+Request	github.com/openabstractions/abstraction-download/go/abstraction/download/request.Request
+ServiceError	github.com/openabstractions/abstraction-model/go/abstraction/model/api.ServiceError
+ServiceErrorCode	github.com/openabstractions/abstraction-model/go/abstraction/model/api.ServiceErrorCode
+Source	github.com/openabstractions/abstraction-download/go/abstraction/download/request.Source

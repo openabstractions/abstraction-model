@@ -73,9 +73,6 @@ rejects simultaneous File and Quant and revision path/query delimiters;
 Ollama rejects File and Quant because that resolver does not use them.
 Custom registry providers receive every field without a string round trip.
 
-The local-store adapters `local.go` uses run the deprecated
-in-process resolver (`model.NewRegistry`, `model.Default`) directly, without
-a runtime; see [README.md](README.md#start).
 `model.NewServiceRegistry(providers...)`, which backs `ModelResolver`,
 performs no local-store discovery. `service.Listen(endpoint, registry)`
 requires a nonnil configured registry. Configure Add/SetLocal before serving
@@ -132,25 +129,30 @@ layer's identity rules, and says which of the two it did.
 
 `catalog@1` answers which model a person or application should use for one
 use (`chat`, `code`, `vision`, `embed`, `image`, `video`) on this machine,
-from a release-curated catalogue (research/first-run/DECISION.md §3 and §4).
+from the offers of the installed packages (research/first-run/DECISION.md §3
+and §4).
 Prose says catalogue; identifiers say `catalog`.
 
-**[MODEL-K1] A versioned document.** The catalogue is one document with a
-version of a date and a counter. The runtime serves the copy compiled into
-it; a later release replaces it. A newer copy fetched at run time is not built
-(see "Not built").
+**[MODEL-K1] A versioned document.** The runtime composes the catalogue from
+installed packages' offers: for `chat` and `code`, the chat offers of the
+installed package whose `default_for` names chat, in its `models.json` order.
+An offer whose `base_model` names another offer of the package stays out of
+the ranking. Its version is `<package>@<version>`. Before that package is
+installed, the engine catalogue's copy of its offers stands in.
 
 **[MODEL-K2] Fit.** `Fit(use)` MUST answer every entry the catalogue lists for
 the use, strongest first, each with its fit word, the numbers it used and its
 availability. The need is the entry's size plus its KV cache at the use's
-context plus its recorded startup residual plus 1 GiB. The optional,
-nonnegative catalogue entry member `startup_residual_bytes` is a curated
-upper bound for the pinned engine at the catalogue context and its automatic
-slot count. It includes recurrent state with its MTP copies, compute and
-output buffers, non-KV draft context and the provider's cache allowance. It
-excludes weights, the main and draft KV already counted by the KV term, and
-the separate 1 GiB margin. A missing member contributes zero and preserves
-the prior estimate, with no production fit measurement. A changed engine or
+context plus its startup residual plus 1 GiB. The size is the offer's files
+together, the KV cache is `resources.kv_bytes_per_token` times the use's
+context times `resources.conversation_slots`, and the startup residual is
+`resources.base`. The residual is a curated upper bound for the pinned engine
+at the use's context and its slot count. It includes recurrent state with its
+MTP copies, compute and output buffers, non-KV draft context and the
+provider's cache allowance. It excludes weights, the main and draft KV
+already counted by the KV term, and the separate 1 GiB margin. An absent
+number contributes zero, and an absent slot count reads as one, with no
+production fit measurement. A changed engine or
 profile needs a newly curated residual. The pool is what a new `card:0`
 lease could take now without a yield: the lease book's free amount (RES-L2),
 net of measured use and the unoccupied part of every live lease. A card
@@ -199,9 +201,9 @@ operations: Setup downloads through the job service and selects through
 `abstraction.inference/selection-operator@2`.
 
 **[MODEL-K14] Fit for whole-task recipes.** `catalog@1 FitRecipes` returns the
-release catalogue's ranked recipes for a use. A recipe names the model set
-and engine the Router offers as one whole task. The catalogue holds the
-ranked names. The recipe owner supplies the member digests and sizes,
+ranked recipes of the package that makes the use. A recipe names the model
+set and engine the Router offers as one whole task. The recipe sources hold
+the ranked names. The recipe owner supplies the member digests and sizes,
 measured peak and measured presets. Fit compares the peak to this machine's
 free pool and reads Router Offer for `availability`. A served recipe's fit
 still describes this machine. A measured time is returned only for the
@@ -220,6 +222,14 @@ recipe that is slow, then the first recipe that fits. Absent those choices
 there is no pick. A stock workflow enters the ranking only as a declared
 recipe with the same evidence. The authored template defaults to the OA
 recipe when there is a pick and keeps its stock default otherwise.
+
+**[MODEL-K15] A launch's need from an offer.** A launch's need is the offer's
+`resources.peak` where stated. Otherwise, and for a launch with a chosen
+context, it is the files' size plus `kv_bytes_per_token` times the context
+times `conversation_slots`, plus `base`. The memory check that hides a
+Download row and Setup's video question read this need. An offer with
+`terms` gets no Download row; only a flow that asks the person to accept
+those terms sets it up.
 
 ## A caller inside a box
 

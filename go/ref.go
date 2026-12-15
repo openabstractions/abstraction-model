@@ -9,19 +9,19 @@ import (
 // not a URL: one reference can be satisfied from several places, and the
 // reference itself has structure a URL cannot carry.
 //
-//	hf://bartowski/Qwen2.5-0.5B-Instruct-GGUF          latest revision, any gguf
-//	hf://bartowski/Qwen2.5-0.5B-Instruct-GGUF#Q4_K_M   pick a quantisation
+//	hf://acme/Tiny-0.5B-Instruct-GGUF                  latest revision, any gguf
+//	hf://acme/Tiny-0.5B-Instruct-GGUF#Q4_K_M           pick a quantisation
 //	hf://org/repo@41ba88dbac95fed2528c92514c131d73eb5a174b   pin a revision
-//	ollama://qwen2.5:0.5b                              a model already pulled
+//	<store>://tiny:0.5b                                a model a foreign store already holds
 //
-// Pinning matters more than it looks. C3 recorded llama.cpp writing a file whose
+// Pinning matters more than it looks. C3 recorded an engine writing a file whose
 // size matched nothing at `main` in the repo it claimed to come from — a moving
 // tag and a filename are not an identity, which is the whole reason this layer
 // insists on a digest before transferring anything.
 type Ref struct {
-	Registry string // "hf", "ollama", or a registered provider's scheme
-	Repo     string // "org/name" for hf, "name" for ollama, opaque locator otherwise
-	Revision string // git revision for hf, tag for ollama; empty means default
+	Registry string // "hf", the foreign store scheme, or a registered provider's scheme
+	Repo     string // "org/name" for hf, "name" for the foreign store, opaque locator otherwise
+	Revision string // git revision for hf, tag for the foreign store; empty means default
 	Quant    string // "Q4_K_M"; hf only; empty means any
 	File     string // an explicit filename, when the caller knows it
 	// Credential names a credential the resolving service applies to its
@@ -42,8 +42,8 @@ func (r Ref) String() string {
 			s += "#" + r.Quant
 		}
 		return s
-	case "ollama":
-		s := "ollama://" + r.Repo
+	case foreignStoreScheme:
+		s := foreignStoreScheme + "://" + r.Repo
 		if r.Revision != "" {
 			s += ":" + r.Revision
 		}
@@ -55,7 +55,7 @@ func (r Ref) String() string {
 	return r.Repo
 }
 
-// ParseRef reads an HF or Ollama reference. Registry.Resolve also accepts
+// ParseRef reads an HF or foreign-store reference. Registry.Resolve also accepts
 // registered providers' schemes, leaving their locator syntax to the provider.
 func ParseRef(s string) (Ref, error) {
 	s = strings.TrimSpace(s)
@@ -66,7 +66,7 @@ func ParseRef(s string) (Ref, error) {
 	switch scheme {
 	case "hf":
 		return parseHF(rest)
-	case "ollama":
+	case foreignStoreScheme:
 		return parseOllama(rest)
 	default:
 		return Ref{}, fmt.Errorf("model: unsupported scheme %q", scheme)
@@ -111,23 +111,6 @@ func parseHF(rest string) (Ref, error) {
 	}
 	if r.Repo == "/" || strings.HasPrefix(r.Repo, "/") || strings.HasSuffix(r.Repo, "/") {
 		return Ref{}, fmt.Errorf("model: hf reference %q needs org/repo", rest)
-	}
-	return r, nil
-}
-
-// parseOllama reads name[:tag]. Ollama's own default tag is "latest".
-func parseOllama(rest string) (Ref, error) {
-	r := Ref{Registry: "ollama", Revision: "latest"}
-	if rest == "" {
-		return Ref{}, fmt.Errorf("model: ollama reference needs a name")
-	}
-	if i := strings.LastIndexByte(rest, ':'); i >= 0 {
-		r.Repo, r.Revision = rest[:i], rest[i+1:]
-	} else {
-		r.Repo = rest
-	}
-	if r.Repo == "" {
-		return Ref{}, fmt.Errorf("model: ollama reference needs a name")
 	}
 	return r, nil
 }

@@ -170,6 +170,11 @@ export const RepresentationKind = Object.freeze({
   OaArchive: "oa-archive",
 });
 
+export const PoolEvidence = Object.freeze({
+  Measured: "measured",
+  Estimated: "estimated",
+});
+
 export const ServiceErrorCode = Object.freeze({
   HandlerError: "handler_error",
   InvalidResult: "invalid_result",
@@ -428,6 +433,9 @@ function writeFitResult(out, v, depth) {
   { const n = v.entries.length; if (n > 64) throw new Refusal("bad_value",0); }
     if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
     if (v.outcome !== "fitted" && v.outcome !== "invalid" && v.outcome !== "unavailable" && v.outcome !== "forbidden") { throw new Refusal("bad_enum",0); }
+    if (v.poolEvidence !== null) {
+    if (typeof v.poolEvidence !== "string") throw new Refusal("wrong_type",0);
+    }
   out.byte(0x7b);
   out.byte(0x0a);
   pad(out, depth + 1);
@@ -467,6 +475,14 @@ function writeFitResult(out, v, depth) {
     esc(out, "smallest");
     out.ascii(": ");
     num(out, v.smallest);
+  }
+  if (v.poolEvidence !== undefined && v.poolEvidence !== null) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "pool_evidence");
+    out.ascii(": ");
+    esc(out, v.poolEvidence);
   }
   out.byte(0x0a);
   pad(out, depth);
@@ -549,6 +565,9 @@ function writeRecipeFitResult(out, v, depth) {
   { const n = v.recipes.length; if (n > 64) throw new Refusal("bad_value",0); }
     if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
     if (v.outcome !== "fitted" && v.outcome !== "invalid" && v.outcome !== "unavailable" && v.outcome !== "forbidden") { throw new Refusal("bad_enum",0); }
+    if (v.poolEvidence !== null) {
+    if (typeof v.poolEvidence !== "string") throw new Refusal("wrong_type",0);
+    }
   out.byte(0x7b);
   out.byte(0x0a);
   pad(out, depth + 1);
@@ -580,6 +599,14 @@ function writeRecipeFitResult(out, v, depth) {
     esc(out, "pick");
     out.ascii(": ");
     num(out, v.pick);
+  }
+  if (v.poolEvidence !== undefined && v.poolEvidence !== null) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "pool_evidence");
+    out.ascii(": ");
+    esc(out, v.poolEvidence);
   }
   out.byte(0x0a);
   pad(out, depth);
@@ -1133,11 +1160,12 @@ export function newRef() {
 }
 
 // Request is present exactly when outcome is resolved. Unavailable reports an
-// unsuccessful lookup without declaring it transient or permanent.
-// Unsupported_mapping preserves the refusal to discard native source metadata,
-// secret values, private locations or destination authority; a Ref credential
-// the applier refuses also reads unsupported_mapping, and an applier that
-// cannot answer reads unavailable. No job is submitted by lookup.
+// unsuccessful lookup without declaring it transient or permanent; a model the
+// registry does not have reads unavailable. Unsupported_mapping preserves the
+// refusal to discard native source metadata, secret values, private locations
+// or destination authority; a Ref credential the applier refuses also reads
+// unsupported_mapping, and an applier that cannot answer reads unavailable. No
+// job is submitted by lookup.
 export function newLookupResult() {
   return { outcome: "", request: null };
 }
@@ -1192,7 +1220,7 @@ export function newFitEntry() {
 // unavailable is a pool or offer read that could not answer; forbidden is a
 // receiving boundary or policy refusal.
 export function newFitResult() {
-  return { outcome: "", catalogVersion: "", poolBytes: 0n, entries: [], pick: undefined, smallest: undefined };
+  return { outcome: "", catalogVersion: "", poolBytes: 0n, entries: [], pick: undefined, smallest: undefined, poolEvidence: null };
 }
 
 // One ranked whole-task recipe for the asked use: a model set and engine that
@@ -1215,7 +1243,7 @@ export function newRecipeFit() {
 // first that fits; absent when there is none. Other outcomes carry an empty
 // version, a zero pool and no recipes, as FitResult does.
 export function newRecipeFitResult() {
-  return { outcome: "", catalogVersion: "", poolBytes: 0n, recipes: [], pick: undefined };
+  return { outcome: "", catalogVersion: "", poolBytes: 0n, recipes: [], pick: undefined, poolEvidence: null };
 }
 
 function newOAModelResolverResolveArguments() {
@@ -1596,6 +1624,10 @@ function readFitResult(r) {
         if (seen & 32) throw r.refuse("duplicate_field");
         seen |= 32;
         v.smallest = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "pool_evidence") {
+        if (seen & 64) throw r.refuse("duplicate_field");
+        seen |= 64;
+        v.poolEvidence = r.string();
       } else {
         if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
         unknownKeys.add(key);
@@ -1728,6 +1760,10 @@ function readRecipeFitResult(r) {
         if (seen & 16) throw r.refuse("duplicate_field");
         seen |= 16;
         v.pick = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "pool_evidence") {
+        if (seen & 32) throw r.refuse("duplicate_field");
+        seen |= 32;
+        v.poolEvidence = r.string();
       } else {
         if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
         unknownKeys.add(key);
@@ -2298,9 +2334,9 @@ _serviceRecords["LookupResult"] = [["outcome","string","never"],["request","OAIm
 _serviceRecords["ManifestResult"] = [["outcome","string","never"],["manifest","OAImported1","absent"],["resolvedRevision","string","never"],];
 _serviceRecords["Representation"] = [["kind","string","never"],["digest","string","never"],["size","i64","never"],["entry","string","zero"],["encodings","list<string>","zero"],];
 _serviceRecords["FitEntry"] = [["title","string","never"],["family","string","never"],["fit","string","never"],["availability","string","never"],["machine","string","never"],["downloadBytes","i64","never"],["needBytes","i64","never"],["context","i64","never"],["license","string","never"],["source","Ref","never"],["digest","string","never"],["representations","list<Representation>","zero"],];
-_serviceRecords["FitResult"] = [["outcome","string","never"],["catalogVersion","string","never"],["poolBytes","i64","never"],["entries","list<FitEntry>","never"],["pick","i64","absent"],["smallest","i64","absent"],];
+_serviceRecords["FitResult"] = [["outcome","string","never"],["catalogVersion","string","never"],["poolBytes","i64","never"],["entries","list<FitEntry>","never"],["pick","i64","absent"],["smallest","i64","absent"],["poolEvidence","string","absent"],];
 _serviceRecords["RecipeFit"] = [["recipe","string","never"],["title","string","never"],["fit","string","never"],["availability","string","never"],["needBytes","i64","never"],["downloadBytes","i64","never"],["complete","bool","never"],["estimateSeconds","i64","absent"],];
-_serviceRecords["RecipeFitResult"] = [["outcome","string","never"],["catalogVersion","string","never"],["poolBytes","i64","never"],["recipes","list<RecipeFit>","never"],["pick","i64","absent"],];
+_serviceRecords["RecipeFitResult"] = [["outcome","string","never"],["catalogVersion","string","never"],["poolBytes","i64","never"],["recipes","list<RecipeFit>","never"],["pick","i64","absent"],["poolEvidence","string","absent"],];
 _serviceRecords["OAModelResolverResolveArguments"] = [["ref","Ref","never"],];
 _serviceRecords["OAModelManifestResolveArguments"] = [["ref","Ref","never"],];
 _serviceRecords["OAModelCatalogFitArguments"] = [["use","string","never"],];
@@ -2319,19 +2355,44 @@ function _serviceRequest(service, method, argumentsBytes, timeoutMs) {
   },0);
 }
 
-// The frame is encoded once. Its arguments were checked before encoding;
-// the receiver decodes them.
+// identity's ipc_client_max_frame: no client binding sends a larger request in
+// one frame, and a request in parts never carries timeout_ms.
+const _serviceClientMaxFrame = 2097152;
+let _serviceTimed;
+// The bytes the depth-zero writer puts in place of a request's closing LF and }
+// when it carries timeout_ms, up to the value, and the closing bytes. The
+// writer puts timeout_ms last and ends it with 0, LF, and }.
+function _serviceTimedParts() {
+  if (_serviceTimed === undefined) {
+    const empty = new TextEncoder().encode("{}");
+    const plain = _serviceRequest("a.b/c@1", "M", empty);
+    const timed = _serviceRequest("a.b/c@1", "M", empty, 0n);
+    const cut = plain.length - 2, at = timed.length - 3;
+    let same = cut >= 0 && plain[cut] === 0x0a && plain[cut+1] === 0x7d &&
+      timed[at] === 0x30 && timed[at+1] === 0x0a && timed[at+2] === 0x7d;
+    for (let i = 0; same && i < cut; i++) same = plain[i] === timed[i];
+    if (!same) throw new Refusal("malformed", Math.max(0,at));
+    _serviceTimed = [timed.slice(cut, at), timed.slice(at+1)];
+  }
+  return _serviceTimed;
+}
+// The frame is encoded once and is the frame that is sent. Its arguments were
+// checked before encoding; the receiver decodes them. A transport that reads
+// timeout_ms gets the timed form only for a request that fits one frame.
 function _serviceExchange(transport, service, method, argumentsBytes) {
   const frame = _serviceRequest(service, method, argumentsBytes);
   const timedExchange = transport.exchangeFrameTimed;
   if (typeof timedExchange !== "function") return transport.exchangeFrame(frame);
-  const timed = _serviceRequest(service, method, argumentsBytes, 0n);
-  // The generated depth-zero writer ends its last member with 0, LF, and }.
-  const at = timed.length - 3;
-  if (timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
-    throw new Refusal("malformed", Math.max(0,at));
-  }
-  return timedExchange.call(transport, frame, timed.subarray(0,at), timed.subarray(at+1));
+  const [insert, tail] = _serviceTimedParts();
+  const max = transport.maxFrame;
+  const limit = Number.isInteger(max) && max > 0 && max <= _serviceClientMaxFrame ? max : _serviceClientMaxFrame;
+  if (frame.length + insert.length + 10 > limit) return transport.exchangeFrame(frame);
+  const cut = frame.length - tail.length;
+  if (cut < 0 || frame[cut] !== tail[0] || frame[cut+1] !== tail[1]) throw new Refusal("malformed", Math.max(0,cut));
+  const head = new Uint8Array(cut + insert.length);
+  head.set(frame.subarray(0,cut));
+  head.set(insert, cut);
+  return timedExchange.call(transport, frame, head, tail);
 }
 function _serviceResponse(frame, service, method) {
   if (!(frame instanceof Uint8Array)) throw new TypeError("transport frame must be Uint8Array");
@@ -2348,6 +2409,8 @@ function _serviceResponse(frame, service, method) {
 
 export class ModelResolverClient {
   constructor(transport) { this._transport = transport; }
+  /** The frame transport the client calls through, the one its constructor received. */
+  get transport() { return this._transport; }
 
   async resolve(ref) {
     const _args = newOAModelResolverResolveArguments();
@@ -2365,6 +2428,8 @@ export const ModelResolverService = Object.freeze({wireName:"abstraction.model/r
 
 export class ModelManifestClient {
   constructor(transport) { this._transport = transport; }
+  /** The frame transport the client calls through, the one its constructor received. */
+  get transport() { return this._transport; }
 
   async resolve(ref) {
     const _args = newOAModelManifestResolveArguments();
@@ -2382,6 +2447,8 @@ export const ModelManifestService = Object.freeze({wireName:"abstraction.model/m
 
 export class ModelCatalogClient {
   constructor(transport) { this._transport = transport; }
+  /** The frame transport the client calls through, the one its constructor received. */
+  get transport() { return this._transport; }
 
   async fit(use) {
     const _args = newOAModelCatalogFitArguments();
@@ -2513,9 +2580,9 @@ _namedRecords["LookupResult"] = [["outcome","string","never"],["request","OAImpo
 _namedRecords["ManifestResult"] = [["outcome","string","never"],["manifest","OAImported1","absent"],["resolvedRevision","string","never"],];
 _namedRecords["Representation"] = [["kind","string","never"],["digest","string","never"],["size","i64","never"],["entry","string","zero"],["encodings","list<string>","zero"],];
 _namedRecords["FitEntry"] = [["title","string","never"],["family","string","never"],["fit","string","never"],["availability","string","never"],["machine","string","never"],["downloadBytes","i64","never"],["needBytes","i64","never"],["context","i64","never"],["license","string","never"],["source","Ref","never"],["digest","string","never"],["representations","list<Representation>","zero"],];
-_namedRecords["FitResult"] = [["outcome","string","never"],["catalogVersion","string","never"],["poolBytes","i64","never"],["entries","list<FitEntry>","never"],["pick","i64","absent"],["smallest","i64","absent"],];
+_namedRecords["FitResult"] = [["outcome","string","never"],["catalogVersion","string","never"],["poolBytes","i64","never"],["entries","list<FitEntry>","never"],["pick","i64","absent"],["smallest","i64","absent"],["poolEvidence","string","absent"],];
 _namedRecords["RecipeFit"] = [["recipe","string","never"],["title","string","never"],["fit","string","never"],["availability","string","never"],["needBytes","i64","never"],["downloadBytes","i64","never"],["complete","bool","never"],["estimateSeconds","i64","absent"],];
-_namedRecords["RecipeFitResult"] = [["outcome","string","never"],["catalogVersion","string","never"],["poolBytes","i64","never"],["recipes","list<RecipeFit>","never"],["pick","i64","absent"],];
+_namedRecords["RecipeFitResult"] = [["outcome","string","never"],["catalogVersion","string","never"],["poolBytes","i64","never"],["recipes","list<RecipeFit>","never"],["pick","i64","absent"],["poolEvidence","string","absent"],];
 function _namedCheck(kind, value, depth = 0, limit = DEPTH_LIMIT) {
   if (depth > limit) throw new Refusal("depth_exceeded", 0);
   let valid = false;

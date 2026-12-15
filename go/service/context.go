@@ -48,7 +48,7 @@ type ContextPlan struct {
 }
 
 // PlanContext resolves family's context and conversation slots from the
-// compiled-in catalogue for a machine whose memory pool holds capacity
+// catalogue for a machine whose memory pool holds capacity
 // bytes. chosen is the person's per-conversation size, zero for Automatic
 // (architect ruling BB of 2026-12-03, section 2).
 //
@@ -59,12 +59,8 @@ type ContextPlan struct {
 // many conversations as fit at the full context, at least one. With
 // capacity unknown (zero or less) the plan keeps one slot and Sizes is
 // empty. ok is false for a family the catalogue does not curate.
-func PlanContext(family string, capacity, chosen int64) (ContextPlan, bool) {
-	c, err := parseCatalog(catalogDocument)
-	if err != nil {
-		return ContextPlan{}, false
-	}
-	return c.planContext(family, capacity, chosen)
+func (k Catalogue) PlanContext(family string, capacity, chosen int64) (ContextPlan, bool) {
+	return k.c.planContext(family, capacity, chosen)
 }
 
 // ContextNeed is the Fit memory rule for family at context tokens in each of
@@ -72,12 +68,8 @@ func PlanContext(family string, capacity, chosen int64) (ContextPlan, bool) {
 // tokens, the startup residual and the margin. An engine leases this for the
 // load (abstraction.resource RES-L9); ok is false for a family the catalogue
 // does not curate or a size that overflows.
-func ContextNeed(family string, context int64, slots int) (int64, bool) {
-	c, err := parseCatalog(catalogDocument)
-	if err != nil {
-		return 0, false
-	}
-	entry, _, found := c.contextEntry(family)
+func (k Catalogue) ContextNeed(family string, context int64, slots int) (int64, bool) {
+	entry, _, found := k.c.contextEntry(family)
 	if !found {
 		return 0, false
 	}
@@ -116,7 +108,7 @@ func (c catalog) planContext(family string, capacity, chosen int64) (ContextPlan
 	return plan, true
 }
 
-// contextEntry is the ungated entry of family and the smallest context any use
+// contextEntry is the entry of family and the smallest context any use
 // listing it asks for, which is where its sizes start.
 func (c catalog) contextEntry(family string) (catalogEntry, int64, bool) {
 	var found catalogEntry
@@ -124,7 +116,7 @@ func (c catalog) contextEntry(family string) (catalogEntry, int64, bool) {
 	for use, ids := range c.Uses {
 		for _, id := range ids {
 			e := c.entries[id]
-			if e.Gated || e.family != family {
+			if e.family != family {
 				continue
 			}
 			if window := c.Context[use]; base == 0 || window < base {
@@ -143,13 +135,8 @@ func (c catalog) contextEntry(family string) (catalogEntry, int64, bool) {
 	if base == 0 {
 		return catalogEntry{}, 0, false
 	}
-	ids := make([]string, 0, len(c.entries))
-	for id := range c.entries {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-	for _, id := range ids {
-		if e := c.entries[id]; !e.Gated && e.family == family {
+	for _, id := range c.sortedIDs() {
+		if e := c.entries[id]; e.family == family {
 			return e, base, true
 		}
 	}

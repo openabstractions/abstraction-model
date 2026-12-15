@@ -76,6 +76,7 @@ export interface FitResult {
   entries: FitEntry[];
   pick: bigint | undefined;
   smallest: bigint | undefined;
+  poolEvidence: PoolEvidence | (string & {}) | null;
 }
 
 // JsonRecords maps each record name toJson and fromJson take to its type.
@@ -94,11 +95,12 @@ export type LookupOutcome = (typeof LookupOutcome)[keyof typeof LookupOutcome];
 export declare const LookupOutcome: Readonly<{ Resolved: "resolved"; Invalid: "invalid"; Unavailable: "unavailable"; UnsupportedMapping: "unsupported_mapping"; Forbidden: "forbidden" }>;
 
 // Request is present exactly when outcome is resolved. Unavailable reports an
-// unsuccessful lookup without declaring it transient or permanent.
-// Unsupported_mapping preserves the refusal to discard native source metadata,
-// secret values, private locations or destination authority; a Ref credential
-// the applier refuses also reads unsupported_mapping, and an applier that
-// cannot answer reads unavailable. No job is submitted by lookup.
+// unsuccessful lookup without declaring it transient or permanent; a model the
+// registry does not have reads unavailable. Unsupported_mapping preserves the
+// refusal to discard native source metadata, secret values, private locations
+// or destination authority; a Ref credential the applier refuses also reads
+// unsupported_mapping, and an applier that cannot answer reads unavailable. No
+// job is submitted by lookup.
 export interface LookupResult {
   outcome: LookupOutcome;
   request: dependencyRequest.Request | null;
@@ -121,6 +123,8 @@ export interface ManifestResult {
 /** The release-curated model catalogue, compiled into the runtime, and its fit rule. Same-account, and gated like router@1 Offer by abstraction.router/inventory.read on abstraction.router/inventory, since a served entry discloses what runtimes offer. Choosing an entry, downloading it and selecting it are separate public operations. */
 export declare class ModelCatalogClient {
   constructor(transport: FrameTransport);
+  /** The frame transport the client calls through, the one its constructor received. */
+  readonly transport: FrameTransport;
   /** Rank the catalogue's entries for use against this machine and the families runtimes already serve. Reads abstraction.resource/table@1 and abstraction.router/router@1 Offer, which include paired runtimes. Reads no weight file, sends no request to a registry, submits no job and changes nothing. */
   fit(use: CatalogUse): Promise<FitResult>;
   /** Rank the catalogue's whole-task recipes for use against this machine, as Fit ranks single-file entries. width, height and frames describe the task and select a measured preset; zero asks for no estimate. Reads abstraction.resource/table@1, abstraction.router/router@1 Offer and abstraction.storage/inventory@1 Find. Reads no weight file, submits no job and changes nothing. */
@@ -132,6 +136,8 @@ export declare const ModelCatalogService: Readonly<{ wireName: "abstraction.mode
 /** Same-account identity-bound registry resolution to a storage manifest. The model service owns no bytes and walks no directories; stores and holders belong to the storage inventory. */
 export declare class ModelManifestClient {
   constructor(transport: FrameTransport);
+  /** The frame transport the client calls through, the one its constructor received. */
+  readonly transport: FrameTransport;
   /** A registry reference resolves to one manifest of kind abstraction.model/descriptor@1 with entries by role and a descriptor with family, quant, format, architecture, size_label, finetune, base, source and role. Portable download requests per entry come from resolver@1. No bytes move. role marks a [component](https://openabstractions.github.io/reference.html#concept-model-identity.component) (MODEL-C3): weights for the servable artifact, or the closed vocabulary a storage inventory source's own classifier answers (projector, vae) for a part of one. A component's base then names the [family](https://openabstractions.github.io/reference.html#concept-model.family-identity) it belongs to when its own name derives one, in place of base's other meaning of the model a weights file was fine-tuned from. */
   resolve(ref: Ref): Promise<ManifestResult>;
 }
@@ -141,10 +147,15 @@ export declare const ModelManifestService: Readonly<{ wireName: "abstraction.mod
 /** Same-account identity-bound model lookup through explicitly configured registry providers. A resolved request contains a nonempty verified-format digest and a complete HTTP(S) mapping, anonymous or naming the [Ref](https://openabstractions.github.io/reference.html#concept-model.ref)'s credential. Providers refuse mappings needing capabilities absent from the portable download request. Local adapters and registry configuration remain explicit provider-side APIs. */
 export declare class ModelResolverClient {
   constructor(transport: FrameTransport);
+  /** The frame transport the client calls through, the one its constructor received. */
+  readonly transport: FrameTransport;
   resolve(ref: Ref): Promise<LookupResult>;
 }
 
 export declare const ModelResolverService: Readonly<{ wireName: "abstraction.model/resolver@1"; Client: typeof ModelResolverClient }>;
+
+export type PoolEvidence = (typeof PoolEvidence)[keyof typeof PoolEvidence];
+export declare const PoolEvidence: Readonly<{ Measured: "measured"; Estimated: "estimated" }>;
 
 // One ranked whole-task recipe for the asked use: a model set and engine that
 // run the task together. recipe is the name a runtime's router offers for it,
@@ -178,6 +189,7 @@ export interface RecipeFitResult {
   poolBytes: bigint;
   recipes: RecipeFit[];
   pick: bigint | undefined;
+  poolEvidence: PoolEvidence | (string & {}) | null;
 }
 
 // Native model reference: hf uses repository, revision, optional quant or

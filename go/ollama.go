@@ -36,7 +36,10 @@ type Ollama struct {
 	Root string
 }
 
-func (Ollama) Registry() string { return "ollama" }
+func (Ollama) Registry() string { return foreignStoreScheme }
+
+// foreignStoreScheme is the reference scheme of the foreign store this file reads.
+const foreignStoreScheme = "ollama"
 
 // ReadsLocalFiles is true: Resolve reads Ollama's manifests and blobs on this
 // machine.
@@ -169,4 +172,21 @@ func windowsDeviceName(part string) bool {
 		return true
 	}
 	return len(base) == 4 && (strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT")) && base[3] >= '0' && base[3] <= '9'
+}
+
+// parseOllama reads name[:tag]. Ollama's own default tag is "latest".
+func parseOllama(rest string) (Ref, error) {
+	r := Ref{Registry: foreignStoreScheme, Revision: "latest"}
+	if rest == "" {
+		return Ref{}, fmt.Errorf("model: ollama reference needs a name")
+	}
+	if i := strings.LastIndexByte(rest, ':'); i >= 0 {
+		r.Repo, r.Revision = rest[:i], rest[i+1:]
+	} else {
+		r.Repo = rest
+	}
+	if r.Repo == "" {
+		return Ref{}, fmt.Errorf("model: ollama reference needs a name")
+	}
+	return r, nil
 }

@@ -168,6 +168,8 @@ type receiver struct {
 	host *Host
 	call callerEvidence
 	ctx  context.Context
+	// check is how long each permission check of the call may take.
+	check checkTime
 }
 
 func (r *receiver) authorized() bool {
@@ -183,7 +185,7 @@ func (r *receiver) Resolve(ref wire.Ref) (wire.LookupResult, error) {
 		return wire.LookupResult{Outcome: wire.LookupOutcomeForbidden}, nil
 	}
 	// A boxed caller reads files only through its grants: a registry that
-	// answers from this machine's own files (Ollama's store) would open a
+	// answers from this machine's own files (a foreign store) would open a
 	// path the caller's reference steers, so it is refused for a box (box
 	// admission ruling §3 condition 3).
 	if r.boxed() && r.host.registry.ReadsLocalFiles(ref.Registry) {
@@ -197,8 +199,11 @@ func (r *receiver) Resolve(ref wire.Ref) (wire.LookupResult, error) {
 		if err != nil {
 			return wire.LookupResult{Outcome: wire.LookupOutcomeForbidden}, nil
 		}
-		err = policy(r.ctx, peer, ref.Registry)
-		if r.ctx.Err() != nil || errors.Is(err, ErrPolicyUnavailable) {
+		check, stop := r.check.bound(r.ctx)
+		err = policy(check, peer, ref.Registry)
+		ended := check.Err()
+		stop()
+		if ended != nil || errors.Is(err, ErrPolicyUnavailable) {
 			return wire.LookupResult{Outcome: wire.LookupOutcomeUnavailable}, nil
 		}
 		if err != nil {

@@ -7,7 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"github.com/openabstractions/abstraction-model/go/internal/personfolders"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -62,8 +62,7 @@ func (p *privateRegistry) Resolve(_ context.Context, ref Ref) (download.Spec, er
 
 func TestRegisteredSchemeReachesItsResolver(t *testing.T) {
 	p := &privateRegistry{digest: "sha256:" + strings.Repeat("a", 64)}
-	r := NewRegistry()
-	r.SetLocal(nil)
+	r := NewServiceRegistry()
 	r.Add(p)
 	const locator = "tenant/model@release#variant?format=weights"
 	spec, err := r.Resolve(context.Background(), "private://"+locator)
@@ -390,7 +389,7 @@ func TestEndToEndUsesLocalCopyInsteadOfNetwork(t *testing.T) {
 	os.MkdirAll(blobs, 0o755)
 	os.WriteFile(filepath.Join(blobs, "sha256-"+hexsum), weights, 0o644)
 
-	reg := NewRegistry(HF{BaseURL: srv.URL, Client: &http.Client{}})
+	reg := NewServiceRegistry(HF{BaseURL: srv.URL, Client: &http.Client{}})
 	reg.SetLocal(NewLocalIn(storage.New(storage.NewForeignStore("ollama", blobs, "sha256-"))))
 
 	store, err := job.NewFileStore(filepath.Join(root, "jobs"))

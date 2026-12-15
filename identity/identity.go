@@ -54,8 +54,8 @@ func parts(s string) []string {
 	return out
 }
 
-// withoutPublisher drops the account a file was published under. unsloth's GGUF
-// of qwen's release is qwen's weights, so the publisher cannot be part of the
+// withoutPublisher drops the account a file was published under. a repackager's GGUF
+// of a publisher's release is the publisher's weights, so the publisher cannot be part of the
 // identity — what makes a fine-tune distinct is in the name, not the account.
 func withoutPublisher(segs []string) []string {
 	if len(segs) > 1 {
@@ -211,8 +211,8 @@ func splitParts(toks []string) (baseParts, roles []string) {
 }
 
 // Component reports the family a role-bearing artifact's own name states it
-// is a part of, and which role token said so: "mmproj-Qwen3.6-VL-dev" and
-// "Qwen3.6-VL-dev-mmproj" both report base "qwen3.6-vl-dev" and role
+// is a part of, and which role token said so: "mmproj-Tiny3-VL-dev" and
+// "Tiny3-VL-dev-mmproj" both report base "tiny3-vl-dev" and role
 // "mmproj". A name stating no role token, or more than one, answers two
 // empty strings: two role tokens leave no single part the base could be, and
 // zero leave nothing to derive a component's family from.
@@ -318,13 +318,13 @@ var packaging = map[string]bool{
 	"gpu": true, "cuda": true, "rocm": true, "hip": true, "vulkan": true, "dml": true,
 	"hybrid": true, "llamacpp": true, "ryzenai": true,
 
-	// Ollama never writes "instruct" and everything it serves is tuned, so
+	// Some stores never write "instruct" and everything they serve is tuned, so
 	// instruction tuning is the default and a base model is the marked case.
 	"it": true, "instruct": true, "chat": true,
 }
 
 // A role names a distinct artifact beside the weights, and hosts write it at
-// either end of the name — "mmproj-Qwen3.6-…" and "…-Qwen3.6-mmproj" are one
+// either end of the name — "mmproj-Tiny3-…" and "…-Tiny3-mmproj" are one
 // thing, so a role never becomes the base.
 var role = map[string]bool{
 	"mmproj": true, "vae": true, "lora": true, "adapter": true,

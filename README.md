@@ -2,7 +2,7 @@
 
 *For applications that name a model and need its exact files.*
 
-Resolve a model name from Hugging Face, Ollama, LM Studio or another registry
+Resolve a model name from Hugging Face, another program's model store or another registry
 to one exact set of files, each with a digest a download can verify, and tell
 whether two differently-named models are the same one. A [`family`](https://openabstractions.github.io/reference.html#concept-model.family-identity) is what
 two names for the same weights must agree on before one of them can answer
@@ -11,7 +11,7 @@ quantization and family aliases.
 
 **What's new here:** A model name resolves to exact, verifiable files, and two
 names for the same model resolve to one descriptor (family, quantisation,
-format), so the copy Ollama, LM Studio or the Hugging Face cache already holds
+format), so the copy another program or the Hugging Face cache already holds
 is recognised as the same model.
 
 This layer owns naming. Below it,
@@ -33,13 +33,13 @@ and repository, with optional revision, quantization, file and credential select
 ```go
 import (
 	facade "github.com/openabstractions/abstraction-facade/go/client"
-	model "github.com/openabstractions/abstraction-model/go/client"
+	model "github.com/openabstractions/abstraction-model/go/abstraction/model/api"
 )
 
 machine := facade.Discover()
 resolver, err := machine.ResolveModelResolver(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 // Handle err before using resolver.
-result, err := resolver.Resolve(model.Ref{Registry: "hf", Repo: "bartowski/Qwen2.5-0.5B-Instruct-GGUF", Quant: "IQ2_M"})
+result, err := resolver.Resolve(model.Ref{Registry: "hf", Repo: "acme/Tiny-0.5B-Instruct-GGUF", Quant: "IQ2_M"})
 ```
 
 `result.Outcome` is `resolved` exactly when `result.Request` carries a
@@ -71,7 +71,7 @@ import (
 	"log"
 
 	facade "github.com/openabstractions/abstraction-facade/go/client"
-	model "github.com/openabstractions/abstraction-model/go/client"
+	model "github.com/openabstractions/abstraction-model/go/abstraction/model/api"
 )
 
 func main() {
@@ -80,7 +80,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	result, err := catalog.FitContext(ctx, model.CatalogUseCode)
+	result, err := catalog.WithContext(ctx).Fit(model.CatalogUseCode)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -111,15 +111,21 @@ take it without the download stack. `abstraction-router`,
 `abstraction-storage-over-local-stores` and `abstraction-inference` import it.
 
 ```go
-identity.Family("unsloth/Qwen3.6-35B-A3B-GGUF:Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf")
-// "qwen3.6-35b-a3b"
-identity.Same("Qwen3.6-35B-A3B-MTP-GGUF", "qwen/qwen3.6-35b-a3b")  // true
+import (
+	"fmt"
+
+	"github.com/openabstractions/abstraction-model/identity"
+)
+
+fmt.Println(identity.Family("acme/Tiny3-35B-A3B-GGUF:Tiny3-35B-A3B-UD-Q4_K_XL.gguf"))
+// tiny3-35b-a3b
+fmt.Println(identity.Same("Tiny3-35B-A3B-MTP-GGUF", "acme/tiny3-35b-a3b")) // true
 ```
 
 **Every token that is not known packaging is kept.** Stripping a list of
-noise words would collapse `gemma-4-26b-a4b-it-ultra-uncensored-heretic` onto
-`Gemma-4-26B-A4B-it`, and a request for Google's release would be answered by
-an abliterated fine-tune. Over-splitting costs a missed saving; over-merging
+noise words would collapse `tiny-4-26b-a4b-it-ultra-uncensored` onto
+`Tiny-4-26B-A4B-it`, and a request for the publisher's release would be
+answered by an abliterated fine-tune. Over-splitting costs a missed saving; over-merging
 answers with the wrong model.
 
 **Quantisation is a separate axis.** The same weights at `Q4_K_M` and at
@@ -127,14 +133,13 @@ answers with the wrong model.
 `Family`, two `Quant`s.
 
 The 42 identifiers in [`testdata/identifiers.tsv`](testdata/identifiers.tsv)
-were read from four running services, and Go and Python are held to them
-byte-for-byte. The Python package is in [`python/`](python/README.md) for
-ComfyUI nodes.
+were read from four running services, and Go is held to them
+byte-for-byte.
 
 **Known limit of the naming rules.** A speculative-decoding draft head
-shipped as its own file (`mtp-gemma-4-26B-A4B-it.gguf`) lands in its
+shipped as its own file (`mtp-tiny-4-26B-A4B-it.gguf`) lands in its
 parent's family, because `mtp` has to be dropped for
-`Qwen3.6-35B-A3B-MTP-GGUF` to meet `qwen/qwen3.6-35b-a3b` and this parser
+`Tiny3-35B-A3B-MTP-GGUF` to meet `acme/tiny3-35b-a3b` and this parser
 does not care where in a name a token sits. `mmproj` and `vae` are handled,
 as roles that never become the base.
 
@@ -146,7 +151,7 @@ model it can name.
 ## What resolution guarantees
 
 **The digest is published by the registry.** HuggingFace publishes
-`lfs.sha256`; Ollama names its blobs by digest. This layer obtains that
+`lfs.sha256`; a manifest model store names its blobs by digest. This layer obtains that
 number before a byte moves, so the layer below has something to refuse
 against. When a registry will not say, this refuses:
 
@@ -160,17 +165,17 @@ selects one file from a repo that may hold twenty quantisations, and refuses
 to guess between them. It pins to the resolved commit, so a job that resumes
 next week fetches the bytes it started on.
 
-**A local copy is found by a stat.** Ollama (`blobs/sha256-<hex>`) and the
-HuggingFace cache (`blobs/<etag>`, the sha256 for LFS) name files by content,
-and Lemonade reads the HuggingFace layout. Once a registry has told us the
+**A local copy is found by a stat.** A manifest model store
+(`blobs/sha256-<hex>`) and the HuggingFace cache (`blobs/<etag>`, the sha256
+for LFS) name files by content, and engine hosts read the HuggingFace layout. Once a registry has told us the
 digest, a local hit becomes a `file:` source at priority 0, and
-`download.Runner` tries it first. LM Studio names files by filename only and
+`download.Runner` tries it first. A store that names files by filename only
 cannot be matched. The layer below verifies whatever it copies, because a
 store's filename can claim a hash its bytes no longer have.
 
 ## Limits
 
-- **Multi-file artifacts are not supported.** Sharded safetensors, diffusers
+- **Multi-file artifacts are not supported.** Sharded safetensors, pipeline
   directories and ONNX-with-external-data are one artifact in several
   files, and a Spec describes one file with one digest.
 - **Credentials are referenced.** The record holds `"credential": "hf"`; the
@@ -194,9 +199,8 @@ checkouts at matching revisions: generate the download request with
 Installed generated API consumers use the normal package dependency on
 download request.
 
-Python carries two packages: `abstraction-model` (`python/`, the identity
-rules a ComfyUI node uses) and `abstraction-model-protocol` (`py/`, the
-generated client). Both carry the release's one version from 0.8.0.
+Python carries the generated client, `abstraction-model-protocol` (`py/`),
+at the release's one version from 0.8.0.
 
 <!-- BEGIN GENERATED PERMISSION DEFINITIONS -->
 

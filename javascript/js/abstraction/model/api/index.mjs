@@ -15,6 +15,7 @@ export {
   ModelManifestService,
   ModelResolverClient,
   ModelResolverService,
+  PoolEvidence,
   Refusal,
   RepresentationKind,
   ServiceError,

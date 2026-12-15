@@ -224,6 +224,10 @@ inline const std::vector<std::string> kRepresentationKindNames = {"plain", "oa-a
 inline constexpr std::string_view kRepresentationKindPlain = "plain";
 inline constexpr std::string_view kRepresentationKindOaArchive = "oa-archive";
 
+inline const std::vector<std::string> kPoolEvidenceNames = {"measured", "estimated"};
+inline constexpr std::string_view kPoolEvidenceMeasured = "measured";
+inline constexpr std::string_view kPoolEvidenceEstimated = "estimated";
+
 inline const std::vector<std::string> kServiceErrorCodeNames = {"handler_error", "invalid_result", "unknown_version", "unknown_service", "unknown_method", "wrong_mode", "internal"};
 inline constexpr std::string_view kServiceErrorCodeHandlerError = "handler_error";
 inline constexpr std::string_view kServiceErrorCodeInvalidResult = "invalid_result";
@@ -433,11 +437,12 @@ struct Ref {
 };
 
 // Request is present exactly when outcome is resolved. Unavailable reports an
-// unsuccessful lookup without declaring it transient or permanent.
-// Unsupported_mapping preserves the refusal to discard native source metadata,
-// secret values, private locations or destination authority; a Ref credential
-// the applier refuses also reads unsupported_mapping, and an applier that
-// cannot answer reads unavailable. No job is submitted by lookup.
+// unsuccessful lookup without declaring it transient or permanent; a model the
+// registry does not have reads unavailable. Unsupported_mapping preserves the
+// refusal to discard native source metadata, secret values, private locations
+// or destination authority; a Ref credential the applier refuses also reads
+// unsupported_mapping, and an applier that cannot answer reads unavailable. No
+// job is submitted by lookup.
 struct LookupResult {
     LookupOutcome outcome{};
     std::optional<::abstraction::download::request::Request> request;
@@ -516,6 +521,7 @@ struct FitResult {
     std::vector<FitEntry> entries;
     std::optional<std::int64_t> pick;
     std::optional<std::int64_t> smallest;
+    std::optional<std::string> pool_evidence;
 };
 
 // One ranked whole-task recipe for the asked use: a model set and engine that
@@ -550,6 +556,7 @@ struct RecipeFitResult {
     std::int64_t pool_bytes = 0;
     std::vector<RecipeFit> recipes;
     std::optional<std::int64_t> pick;
+    std::optional<std::string> pool_evidence;
 };
 
 // The one refusal record every OA service carries beside a refusing outcome
@@ -1127,6 +1134,14 @@ inline void enc_fit_result(std::string& out, const FitResult& v, int depth) {
         out += ": ";
         num(out, *v.smallest);
     }
+    if (v.pool_evidence.has_value()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "pool_evidence");
+        out += ": ";
+        esc(out, *v.pool_evidence);
+    }
     out += '\n';
     pad(out, depth);
     out += '}';
@@ -1232,6 +1247,14 @@ inline void enc_recipe_fit_result(std::string& out, const RecipeFitResult& v, in
         esc(out, "pick");
         out += ": ";
         num(out, *v.pick);
+    }
+    if (v.pool_evidence.has_value()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "pool_evidence");
+        out += ": ";
+        esc(out, *v.pool_evidence);
     }
     out += '\n';
     pad(out, depth);
@@ -2529,6 +2552,10 @@ inline FitResult decode_fit_result(Reader& r) {
                 if (seen & 32u) r.refuse("duplicate_field");
                 seen |= 32u;
                 v.smallest = r.integer(INT64_MIN, INT64_MAX);
+            } else if (key == "pool_evidence") {
+                if (seen & 64u) r.refuse("duplicate_field");
+                seen |= 64u;
+                v.pool_evidence = r.str();
             } else {
                 if (!unknown_keys.emplace(key, true).second) r.refuse("duplicate_key");
                 r.skip_value();
@@ -2669,6 +2696,10 @@ inline RecipeFitResult decode_recipe_fit_result(Reader& r) {
                 if (seen & 16u) r.refuse("duplicate_field");
                 seen |= 16u;
                 v.pick = r.integer(INT64_MIN, INT64_MAX);
+            } else if (key == "pool_evidence") {
+                if (seen & 32u) r.refuse("duplicate_field");
+                seen |= 32u;
+                v.pool_evidence = r.str();
             } else {
                 if (!unknown_keys.emplace(key, true).second) r.refuse("duplicate_key");
                 r.skip_value();
@@ -3712,19 +3743,34 @@ inline std::string service_name(std::string_view frame){return detail::service_p
 struct FrameExchanger{virtual ~FrameExchanger()=default;virtual std::string exchange_frame(std::string_view frame)=0;};
 struct ServiceError:std::runtime_error{std::string code,message;ServiceError(std::string c,std::string m):std::runtime_error(m.empty()?c:m),code(c),message(m){}};
 namespace detail {
+// The bytes the encoder writes in place of a request's closing LF and } when
+// it carries timeout_ms, up to the value, and the closing bytes: the
+// depth-zero envelope writes timeout_ms last.
+inline const std::pair<std::string,std::string>& service_timed(){
+ static const std::pair<std::string,std::string> parts=[]{
+  OAServiceFrame v;v.version=1;v.service="a.b/c@1";v.method="M";v.arguments="{}";
+  std::string plain,timed;enc_oa_service_frame(plain,v,0);v.timeout_ms=0;enc_oa_service_frame(timed,v,0);
+  const auto cut=plain.size()-2;
+  if(plain.size()<2||plain.compare(cut,2,"\n}")!=0||timed.compare(0,cut,plain,0,cut)!=0||timed.size()<cut+3||timed.compare(timed.size()-3,3,"0\n}")!=0)throw DispatchError("malformed");
+  return std::pair<std::string,std::string>(timed.substr(cut,timed.size()-3-cut),timed.substr(timed.size()-2));
+ }();
+ return parts;
+}
+// Rebuilds the one encoded request with the remaining milliseconds when the
+// transport writes it to a peer that reads timeout_ms.
 struct ServiceRetime {
- OAServiceFrame& request;
+ std::string_view frame;
  void operator()(std::uint32_t remaining_ms,std::string& rebuilt) const {
-  request.timeout_ms=remaining_ms;
-  rebuilt.clear();
-  enc_oa_service_frame(rebuilt,request,0);
-  service_payload(rebuilt);
+  const auto& [insert,tail]=service_timed();
+  if(frame.size()<tail.size()||frame.substr(frame.size()-tail.size())!=tail)throw DispatchError("malformed");
+  rebuilt.assign(frame.data(),frame.size()-tail.size());
+  rebuilt+=insert;rebuilt+=std::to_string(remaining_ms);rebuilt+=tail;
  }
 };
 template<class Transport,class Access=::abstraction::ipc::detail::GeneratedFrameCall>
-auto exchange_service_frame(Transport& transport,std::string_view frame,OAServiceFrame& request,int)
- -> decltype(Access::exchange(transport,frame,ServiceRetime{request})) {
- return Access::exchange(transport,frame,ServiceRetime{request});
+auto exchange_service_frame(Transport& transport,std::string_view frame,OAServiceFrame&,int)
+ -> decltype(Access::exchange(transport,frame,ServiceRetime{frame})) {
+ return Access::exchange(transport,frame,ServiceRetime{frame});
 }
 template<class Transport>
 decltype(auto) exchange_service_frame(Transport& transport,std::string_view frame,OAServiceFrame&,long) {
@@ -3817,7 +3863,7 @@ virtual LookupResult resolve(const Ref& ref)=0;
 template<class Transport>struct ModelResolverClient:ModelResolver{Transport& transport_;explicit ModelResolverClient(Transport&t):transport_(t){}
 LookupResult resolve(const Ref& ref)override{detail::OAModelResolverResolveArguments args;
 args.ref=ref;
-detail::OAServiceFrame v;v.version=1;v.service="abstraction.model/resolver@1";v.method="Resolve";detail::enc_oa_model_resolver_resolve_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
+detail::OAServiceFrame v;v.version=1;v.service="abstraction.model/resolver@1";v.method="Resolve";detail::enc_oa_model_resolver_resolve_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);Raw().swap(v.arguments);detail::service_payload(frame);
 auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_model_resolver_resolve_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 if ((wire_name(result.value.outcome)=="resolved")!=result.value.request.has_value()) throw ServiceError("invalid_result","");
 return result.value;
@@ -3870,7 +3916,7 @@ virtual ManifestResult resolve(const Ref& ref)=0;
 template<class Transport>struct ModelManifestClient:ModelManifest{Transport& transport_;explicit ModelManifestClient(Transport&t):transport_(t){}
 ManifestResult resolve(const Ref& ref)override{detail::OAModelManifestResolveArguments args;
 args.ref=ref;
-detail::OAServiceFrame v;v.version=1;v.service="abstraction.model/manifest@1";v.method="Resolve";detail::enc_oa_model_manifest_resolve_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
+detail::OAServiceFrame v;v.version=1;v.service="abstraction.model/manifest@1";v.method="Resolve";detail::enc_oa_model_manifest_resolve_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);Raw().swap(v.arguments);detail::service_payload(frame);
 auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_model_manifest_resolve_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 if ((wire_name(result.value.outcome)=="resolved")!=result.value.manifest.has_value()) throw ServiceError("invalid_result","");
 return result.value;
@@ -3924,7 +3970,7 @@ virtual RecipeFitResult fit_recipes(const CatalogUse& use,const std::int64_t& wi
 template<class Transport>struct ModelCatalogClient:ModelCatalog{Transport& transport_;explicit ModelCatalogClient(Transport&t):transport_(t){}
 FitResult fit(const CatalogUse& use)override{detail::OAModelCatalogFitArguments args;
 args.use=use;
-detail::OAServiceFrame v;v.version=1;v.service="abstraction.model/catalog@1";v.method="Fit";detail::enc_oa_model_catalog_fit_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
+detail::OAServiceFrame v;v.version=1;v.service="abstraction.model/catalog@1";v.method="Fit";detail::enc_oa_model_catalog_fit_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);Raw().swap(v.arguments);detail::service_payload(frame);
 auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_model_catalog_fit_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
@@ -3933,7 +3979,7 @@ args.use=use;
 args.width=width;
 args.height=height;
 args.frames=frames;
-detail::OAServiceFrame v;v.version=1;v.service="abstraction.model/catalog@1";v.method="FitRecipes";detail::enc_oa_model_catalog_fit_recipes_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
+detail::OAServiceFrame v;v.version=1;v.service="abstraction.model/catalog@1";v.method="FitRecipes";detail::enc_oa_model_catalog_fit_recipes_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);Raw().swap(v.arguments);detail::service_payload(frame);
 auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_model_catalog_fit_recipes_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
@@ -3944,7 +3990,7 @@ struct ModelCatalogDispatcher:FrameWriter,FrameExchanger{ModelCatalog&handler;ex
 template<class H,class=decltype(static_cast<ModelCatalog&>(*static_cast<H*>(nullptr)))>explicit ModelCatalogDispatcher(H&h):handler(h),ready_self_(&h),ready_hook_(detail::ready_hook<H>(0)),metadata_hook_(detail::metadata_hook<H>(0)){}
 // This dispatcher's service as abstraction.facade/endpoint@1 Describe lists it.
 DescribedService describe_service()const{DescribedService s{"abstraction.model/catalog@1",true,std::string()};if(ready_hook_){s.ready=ready_hook_(ready_self_,s.why);if(s.ready)s.why.clear();}return s;}
-std::string describe_service_definition_hash()const{return "sha256:a6cf4fdd2046c707eb896b0a68fb0056d51831b7e03bfa4d6c94e77f9ca3908d";}
+std::string describe_service_definition_hash()const{return "sha256:7b0ee9f4d2997730f7f61b60b4a19e1f9d82946a73b249b985303c82c063f69e";}
 std::pair<std::vector<std::string>,std::map<std::string,std::string>> describe_service_metadata()const{if(metadata_hook_)return metadata_hook_(ready_self_);return {};}
 void write_frame(std::string_view frame)override{auto v=detail::service_payload(frame);if(v.service!="abstraction.model/catalog@1")throw DispatchError("unknown_service");
 if(v.method=="Fit"){

@@ -11,7 +11,7 @@ import (
 
 	"github.com/openabstractions/abstraction-identity"
 	wire "github.com/openabstractions/abstraction-model/go/abstraction/model/api"
-	"github.com/openabstractions/abstraction-model/go/client"
+	client "github.com/openabstractions/abstraction-model/go/abstraction/model/api"
 )
 
 func TestFitRecipesThroughCatalogue(t *testing.T) {
@@ -45,6 +45,7 @@ func TestFitRecipesThroughCatalogue(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			sources := fitSources(tc.pool, ServedFamily{Family: "ltx-2.5", Machine: "paired"})
 			sources.Recipes = RecipeSources{
+				Rank: func(context.Context, wire.CatalogUse) (string, []string) { return "sd@1", []string{"ltx-2.5"} },
 				Lookup: func(name string) (Recipe, bool) {
 					return Recipe{Title: "Fixture recipe", NeedBytes: peak, Files: files,
 						Presets: []RecipePreset{{Shape: shape, Seconds: exactSeconds}}}, name == "ltx-2.5"
@@ -69,7 +70,7 @@ func TestFitRecipesThroughCatalogue(t *testing.T) {
 				return nil
 			}
 			c := catalogHost(t, sources, policy)
-			got, err := c.FitRecipesContext(ctx, client.CatalogUseVideo, shape.Width, shape.Height, tc.frames)
+			got, err := c.WithContext(ctx).FitRecipes(client.CatalogUseVideo, shape.Width, shape.Height, tc.frames)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -95,7 +96,7 @@ func TestFitRecipesThroughCatalogue(t *testing.T) {
 				!reflect.DeepEqual(row.EstimateSeconds, tc.seconds) {
 				t.Fatalf("recipe: %+v, estimate %v", row, row.EstimateSeconds)
 			}
-			old, err := c.FitContext(ctx, client.CatalogUseVideo)
+			old, err := c.WithContext(ctx).Fit(client.CatalogUseVideo)
 			if err != nil || old.Outcome != wire.FitOutcomeInvalid || len(old.Entries) != 0 {
 				t.Fatalf("one-file video catalogue changed: %+v, %v", old, err)
 			}
@@ -129,6 +130,7 @@ func TestFitRecipesRejectsArbitraryDigestBeforeInventory(t *testing.T) {
 	var evaluated atomic.Bool
 	allowed := "sha256:" + strings.Repeat("a", 64)
 	sources.Recipes = RecipeSources{
+		Rank: func(context.Context, wire.CatalogUse) (string, []string) { return "sd@1", []string{"ltx-2.5"} },
 		Lookup: func(string) (Recipe, bool) {
 			evaluated.Store(true)
 			return Recipe{Title: "Fixture recipe", NeedBytes: 10, Files: []RecipeFile{{Digest: allowed, Size: 1}}}, true

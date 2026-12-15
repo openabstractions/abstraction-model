@@ -16,7 +16,7 @@ import (
 	"github.com/openabstractions/abstraction-identity/listen"
 	model "github.com/openabstractions/abstraction-model/go"
 	wire "github.com/openabstractions/abstraction-model/go/abstraction/model/api"
-	"github.com/openabstractions/abstraction-model/go/client"
+	client "github.com/openabstractions/abstraction-model/go/abstraction/model/api"
 )
 
 // gatedHF answers the Hugging Face model API only with the expected bearer
@@ -66,7 +66,7 @@ func TestLookupAppliesTheRefCredentialForTheBoundCaller(t *testing.T) {
 	})
 	ctx := context.Background()
 	ref := wire.Ref{Registry: "hf", Repo: "org/gated", Quant: "Q4_K_M", Credential: "hf"}
-	r, e := c2.ResolveContext(ctx, ref)
+	r, e := c2.WithContext(ctx).Resolve(ref)
 	if e != nil || r.Outcome != wire.LookupOutcomeResolved || r.Request == nil || len(r.Request.Sources) != 1 || r.Request.Sources[0].Credential != "hf" {
 		t.Fatalf("credentialed lookup: %+v %v", r, e)
 	}
@@ -83,19 +83,19 @@ func TestLookupAppliesTheRefCredentialForTheBoundCaller(t *testing.T) {
 	}
 	for name, want := range map[string]wire.LookupOutcome{"other": wire.LookupOutcomeUnsupportedMapping, "down": wire.LookupOutcomeUnavailable} {
 		ref.Credential = name
-		if r, e := c2.ResolveContext(ctx, ref); e != nil || r.Outcome != want || r.Request != nil {
+		if r, e := c2.WithContext(ctx).Resolve(ref); e != nil || r.Outcome != want || r.Request != nil {
 			t.Fatalf("%s: %+v %v", name, r, e)
 		}
 	}
 	// Without the credential the gated origin refuses the listing.
 	ref.Credential = ""
-	if r, e := c2.ResolveContext(ctx, ref); e != nil || r.Outcome != wire.LookupOutcomeUnavailable {
+	if r, e := c2.WithContext(ctx).Resolve(ref); e != nil || r.Outcome != wire.LookupOutcomeUnavailable {
 		t.Fatalf("anonymous gated lookup: %+v %v", r, e)
 	}
 	// A host with no applier refuses a Ref naming a credential before any request.
 	before := len(seen())
 	ref.Credential = "hf"
-	if r, e := c.ResolveContext(ctx, ref); e != nil || r.Outcome != wire.LookupOutcomeUnsupportedMapping {
+	if r, e := c.WithContext(ctx).Resolve(ref); e != nil || r.Outcome != wire.LookupOutcomeUnsupportedMapping {
 		t.Fatalf("no applier: %+v %v", r, e)
 	}
 	if len(seen()) != before {
@@ -104,7 +104,7 @@ func TestLookupAppliesTheRefCredentialForTheBoundCaller(t *testing.T) {
 }
 
 // credentialHost serves reg with an applier configured before Serve.
-func credentialHost(t *testing.T, reg *model.Registry, apply CredentialApplier) (*Host, *client.Client) {
+func credentialHost(t *testing.T, reg *model.Registry, apply CredentialApplier) (*Host, *client.ModelResolverClient) {
 	t.Helper()
 	if runtime.GOOS == "darwin" {
 		t.Skip("Program process/path evidence is not implemented on macOS")
@@ -125,5 +125,5 @@ func credentialHost(t *testing.T, reg *model.Registry, apply CredentialApplier) 
 			t.Error(e)
 		}
 	})
-	return h, client.NewWithTransport(listen.FrameClient{Endpoint: endpoint})
+	return h, client.NewModelResolverClient(listen.FrameClient{Endpoint: endpoint})
 }

@@ -15,7 +15,7 @@ func qwenNeed(tokens int64) int64 {
 
 func TestPlanContextAutomaticOnLargeMachine(t *testing.T) {
 	// A 128 GB gfx1151 machine: the card's pool is carved from memory.
-	plan, ok := PlanContext(qwen, 128<<30, 0)
+	plan, ok := fixtureCatalogue().PlanContext(qwen, 128<<30, 0)
 	if !ok {
 		t.Fatal("curated family has no plan")
 	}
@@ -32,7 +32,7 @@ func TestPlanContextAutomaticOnLargeMachine(t *testing.T) {
 
 func TestPlanContextNeverLowersTheModelsContext(t *testing.T) {
 	capacity := qwenNeed(65536) // 65536 fits with one slot; 131072 does not.
-	plan, _ := PlanContext(qwen, capacity, 0)
+	plan, _ := fixtureCatalogue().PlanContext(qwen, capacity, 0)
 	if want := []int64{32768, 65536}; !slices.Equal(plan.Sizes, want) {
 		t.Fatalf("sizes %v, want %v", plan.Sizes, want)
 	}
@@ -41,7 +41,7 @@ func TestPlanContextNeverLowersTheModelsContext(t *testing.T) {
 		t.Fatalf("automatic plan %+v, want the trained 262144 in one slot", plan)
 	}
 	// The person's choice holds, and memory decides its slots.
-	small, _ := PlanContext(qwen, capacity, 32768)
+	small, _ := fixtureCatalogue().PlanContext(qwen, capacity, 32768)
 	if small.Context != 32768 || small.Slots != 2 || small.Chosen != 32768 {
 		t.Fatalf("32768 plan %+v, want two slots", small)
 	}
@@ -50,26 +50,26 @@ func TestPlanContextNeverLowersTheModelsContext(t *testing.T) {
 func TestPlanContextRaisingContextLowersSlotsFirst(t *testing.T) {
 	// 131072 fits twice and 262144 fits once.
 	capacity := qwenNeed(2*131072) + 1<<30
-	low, _ := PlanContext(qwen, capacity, 131072)
+	low, _ := fixtureCatalogue().PlanContext(qwen, capacity, 131072)
 	if low.Context != 131072 || low.Slots != 2 {
 		t.Fatalf("131072 plan %+v, want two slots", low)
 	}
-	high, _ := PlanContext(qwen, capacity, 0)
+	high, _ := fixtureCatalogue().PlanContext(qwen, capacity, 0)
 	if high.Context != 262144 || high.Slots != 1 {
 		t.Fatalf("automatic plan %+v, want 262144 in one slot", high)
 	}
 }
 
 func TestPlanContextUnknownMemoryServesTheModelsContext(t *testing.T) {
-	plan, _ := PlanContext(qwen, 0, 0)
+	plan, _ := fixtureCatalogue().PlanContext(qwen, 0, 0)
 	if plan.Context != 262144 || plan.Slots != 1 || len(plan.Sizes) != 0 || plan.NeedBytes != qwenNeed(262144) {
 		t.Fatalf("unknown-memory plan %+v", plan)
 	}
-	chosen, _ := PlanContext(qwen, 0, 131072)
+	chosen, _ := fixtureCatalogue().PlanContext(qwen, 0, 131072)
 	if chosen.Context != 131072 || chosen.Slots != 1 || chosen.Chosen != 131072 {
 		t.Fatalf("unknown-memory choice %+v, want one slot", chosen)
 	}
-	if _, ok := PlanContext("no-such-family", 128<<30, 0); ok {
+	if _, ok := fixtureCatalogue().PlanContext("no-such-family", 128<<30, 0); ok {
 		t.Fatal("uncurated family planned")
 	}
 }

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"path"
 	"sort"
 	"strings"
 
@@ -30,6 +29,10 @@ type HF struct {
 	// Token authenticates to gated repos. Sent as a bearer header, never put
 	// in a URL or stored in a job record.
 	Token string
+	// Formats answers the model formats the installed engine packages read.
+	// A reference without a file name picks among files in those formats;
+	// with Formats unset or answering none it picks among GGUF files.
+	Formats func() []string
 }
 
 func (HF) Registry() string { return "hf" }
@@ -99,7 +102,7 @@ func (h HF) Resolve(ctx context.Context, ref Ref) (download.Spec, error) {
 		return download.Spec{}, err
 	}
 
-	file, err := pick(m.Siblings, ref)
+	file, err := pick(m.Siblings, ref, h.formats())
 	if err != nil {
 		return download.Spec{}, fmt.Errorf("%w (in %s@%s)", err, ref.Repo, rev)
 	}
@@ -162,8 +165,32 @@ func hfAttrs(token, credential string) map[string]string {
 // from $ABSTRACTION_CRED_HF at the moment it is needed.
 const HFCredential = "hf"
 
-// pick chooses the file the reference asked for.
-func pick(files []hfFile, ref Ref) (hfFile, error) {
+// formats are the model formats a reference without a file name picks
+// among.
+func (h HF) formats() []string {
+	if h.Formats != nil {
+		if f := h.Formats(); len(f) > 0 {
+			return f
+		}
+	}
+	return []string{"gguf"}
+}
+
+// inFormat reports whether the file name carries one of formats as its
+// extension; ".sft" is a safetensors file.
+func inFormat(name string, formats []string) bool {
+	lower := strings.ToLower(name)
+	for _, f := range formats {
+		if strings.HasSuffix(lower, "."+f) || (f == "safetensors" && strings.HasSuffix(lower, ".sft")) {
+			return true
+		}
+	}
+	return false
+}
+
+// pick chooses the file the reference asked for: the named file, else the
+// one file in formats.
+func pick(files []hfFile, ref Ref, formats []string) (hfFile, error) {
 	if ref.File != "" {
 		for _, f := range files {
 			if f.Rfilename == ref.File {
@@ -175,12 +202,12 @@ func pick(files []hfFile, ref Ref) (hfFile, error) {
 
 	var ggufs []hfFile
 	for _, f := range files {
-		if strings.EqualFold(path.Ext(f.Rfilename), ".gguf") {
+		if inFormat(f.Rfilename, formats) {
 			ggufs = append(ggufs, f)
 		}
 	}
 	if len(ggufs) == 0 {
-		return hfFile{}, fmt.Errorf("hf: no .gguf files; name one explicitly with hf://org/repo/<file>")
+		return hfFile{}, fmt.Errorf("hf: no .%s files; name one explicitly with hf://org/repo/<file>", strings.Join(formats, " or ."))
 	}
 	if ref.Quant != "" {
 		var matched []hfFile
@@ -190,7 +217,7 @@ func pick(files []hfFile, ref Ref) (hfFile, error) {
 			}
 		}
 		if len(matched) == 0 {
-			return hfFile{}, fmt.Errorf("hf: no .gguf matching quant %q", ref.Quant)
+			return hfFile{}, fmt.Errorf("hf: no .%s matching quant %q", strings.Join(formats, " or ."), ref.Quant)
 		}
 		ggufs = matched
 	}

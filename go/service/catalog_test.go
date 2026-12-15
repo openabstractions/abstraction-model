@@ -2,12 +2,12 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"os"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,7 +16,7 @@ import (
 	"github.com/openabstractions/abstraction-identity/listen"
 	model "github.com/openabstractions/abstraction-model/go"
 	wire "github.com/openabstractions/abstraction-model/go/abstraction/model/api"
-	"github.com/openabstractions/abstraction-model/go/client"
+	client "github.com/openabstractions/abstraction-model/go/abstraction/model/api"
 	modelidentity "github.com/openabstractions/abstraction-model/identity"
 )
 
@@ -56,40 +56,22 @@ func TestCatalogueTwoSlotSizingCoversMeasuredPeak(t *testing.T) {
 	}
 }
 
+// An absent startup residual adds zero, a stated one adds itself, and a
+// negative one leaves the offer out.
 func TestCatalogueStartupResidualFallbackAndOverflow(t *testing.T) {
-	for _, value := range []string{"", "0", "17", "-1", "9223372036854775807"} {
-		var document map[string]json.RawMessage
-		if err := json.Unmarshal(catalogDocument, &document); err != nil {
-			t.Fatal(err)
-		}
-		var entries map[string]map[string]json.RawMessage
-		if err := json.Unmarshal(document["entries"], &entries); err != nil {
-			t.Fatal(err)
-		}
-		entry := entries["qwen3.6-35b-a3b"]
-		delete(entry, "startup_residual_bytes")
-		if value != "" {
-			entry["startup_residual_bytes"] = json.RawMessage(value)
-		}
-		document["entries"], _ = json.Marshal(entries)
-		raw, _ := json.Marshal(document)
-		parsed, err := parseCatalog(raw)
-		if value == "-1" || value == "9223372036854775807" {
-			if err == nil {
-				t.Fatalf("invalid residual %s accepted", value)
+	for _, value := range []int64{0, 17, -1} {
+		offers := qwenOffers()
+		offers[2].BaseBytes = value
+		entry, listed := NewCatalogue("p", "1", offers).c.entries["Qwen3.6-35B-A3B"]
+		if value < 0 {
+			if listed {
+				t.Fatalf("invalid residual %d accepted", value)
 			}
 			continue
 		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, valid := parsed.entries["qwen3.6-35b-a3b"].needFor(32768, 2)
-		want := int64(qwen36Bytes + qwen36KV*32768 + 1<<30)
-		if value == "17" {
-			want += 17
-		}
-		if !valid || got != want {
-			t.Fatalf("residual %q: need %d/%t, want %d", value, got, valid, want)
+		got, valid := entry.needFor(32768, 2)
+		if want := int64(qwen36Bytes + qwen36KV*32768 + 1<<30 + value); !valid || got != want {
+			t.Fatalf("residual %d: need %d/%t, want %d", value, got, valid, want)
 		}
 	}
 	entry := catalogEntry{SizeBytes: 1, KVBytesPerToken: 1, StartupResidualBytes: math.MaxInt64 - fitMargin - 2}
@@ -106,25 +88,16 @@ func TestCatalogueStartupResidualFallbackAndOverflow(t *testing.T) {
 	}
 }
 
-func fitSources(pool int64, served ...ServedFamily) CatalogSources {
-	return CatalogSources{
-		Pool:   func(context.Context) (int64, error) { return pool, nil },
-		Served: func(context.Context, string) ([]ServedFamily, error) { return served, nil },
+func TestCatalogueContextPerUse(t *testing.T) {
+	c := fixtureCatalogue().c
+	if c.Context["code"] < 32768 || c.Context["chat"] < 32768 {
+		t.Fatalf("contexts %v are under MODEL-K12's 32,768", c.Context)
 	}
-}
-
-func TestCompiledCatalogueParses(t *testing.T) {
-	c, err := parseCatalog(catalogDocument)
-	if err != nil {
-		t.Fatal(err)
+	if want := []string{"Qwen4-35B-A3B", "Qwen3.6-35B-A3B"}; fmt.Sprint(c.Uses["code"]) != fmt.Sprint(want) || c.Version != "llama.cpp-vulkan@b1" {
+		t.Fatalf("code ranks %v at %s", c.Uses["code"], c.Version)
 	}
-	if c.Context["code"] < 32768 {
-		t.Fatalf("code context %d is under MODEL-K12's 32,768", c.Context["code"])
-	}
-	for id, e := range c.entries {
-		if e.Gated {
-			t.Fatalf("%s needs a licence agreement; DR-16 keeps it out of the first pick", id)
-		}
+	if base := fixtureCatalogue().FamilyBase(modelidentity.Family("Qwen4-35B-A3B-Heretic-Q4_K_M.gguf")); base != modelidentity.Family("Qwen4-35B-A3B-Q4_K_M.gguf") {
+		t.Fatalf("heretic base %q", base)
 	}
 }
 
@@ -137,7 +110,7 @@ func TestFitCodeOnThisComputer(t *testing.T) {
 	first := got.Entries[0]
 	if first.Title != "Qwen4 35B" || first.Fit != wire.FitFits || first.Availability != wire.AvailabilityDownload || first.Machine != "" ||
 		first.DownloadBytes != rungOneBytes || first.NeedBytes != rungOneNeed || first.Context != 32768 || first.License != "Apache-2.0" ||
-		first.Source.Registry != "hf" || first.Source.File != "Qwen4-35B-A3B-Q4_K_M.gguf" || len(first.Digest) != 71 {
+		first.Source.Registry != "https" || !strings.HasSuffix(first.Source.Repo, "/Qwen4-35B-A3B-Q4_K_M.gguf") || len(first.Digest) != 71 {
 		t.Fatalf("rung 1 = %+v", first)
 	}
 	if first.Family == "" || first.Family != modelidentity.Family("Qwen4-35B-A3B-Q4_K_M.gguf") {
@@ -194,9 +167,9 @@ func TestFitRefusals(t *testing.T) {
 
 // catalogHost serves resolver@1 and catalog@1 on one endpoint, as the
 // runtime host does.
-func catalogHost(t *testing.T, sources CatalogSources, policy func(context.Context, *identity.Peer) error) *client.Client {
+func catalogHost(t *testing.T, sources CatalogSources, policy func(context.Context, *identity.Peer) error) *client.ModelCatalogClient {
 	t.Helper()
-	return client.NewWithTransport(catalogHostTransport(t, sources, policy))
+	return client.NewModelCatalogClient(catalogHostTransport(t, sources, policy))
 }
 
 func catalogHostTransport(t *testing.T, sources CatalogSources, policy func(context.Context, *identity.Peer) error) listen.FrameClient {
@@ -233,13 +206,13 @@ func TestCatalogServedBesideResolver(t *testing.T) {
 	ctx := context.Background()
 	family := modelidentity.Family("Qwen4-35B-A3B-Q4_K_M.gguf")
 	allow := func(context.Context, *identity.Peer) error { return nil }
-	c := catalogHost(t, fitSources(0, ServedFamily{Family: family, Machine: "desktop"}), allow)
-	got, err := c.FitContext(ctx, client.CatalogUseCode)
+	transport := catalogHostTransport(t, fitSources(0, ServedFamily{Family: family, Machine: "desktop"}), allow)
+	got, err := client.NewModelCatalogClient(transport).WithContext(ctx).Fit(client.CatalogUseCode)
 	if err != nil || got.Outcome != client.FitOutcomeFitted || got.Entries[0].Machine != "desktop" || got.Entries[0].Availability != client.AvailabilityServed {
 		t.Fatalf("fit over IPC = %+v, %v", got, err)
 	}
 	// resolver@1 still answers on the same endpoint.
-	r, err := c.ResolveContext(ctx, wire.Ref{Registry: "fixture", Repo: "r", Revision: "v", File: "f"})
+	r, err := client.NewModelResolverClient(transport).WithContext(ctx).Resolve(wire.Ref{Registry: "fixture", Repo: "r", Revision: "v", File: "f"})
 	if err != nil || r.Outcome != wire.LookupOutcomeResolved {
 		t.Fatalf("resolver beside catalog = %+v, %v", r, err)
 	}
@@ -248,19 +221,19 @@ func TestCatalogServedBesideResolver(t *testing.T) {
 func TestCatalogPolicyRefusesAndFailsClosed(t *testing.T) {
 	ctx := context.Background()
 	deny := catalogHost(t, fitSources(1<<40), func(context.Context, *identity.Peer) error { return errors.New("not permitted") })
-	if got, err := deny.FitContext(ctx, client.CatalogUseCode); err != nil || got.Outcome != client.FitOutcomeForbidden || len(got.Entries) != 0 {
+	if got, err := deny.WithContext(ctx).Fit(client.CatalogUseCode); err != nil || got.Outcome != client.FitOutcomeForbidden || len(got.Entries) != 0 {
 		t.Fatalf("refused fit = %+v, %v", got, err)
 	}
 	down := catalogHost(t, fitSources(1<<40), func(context.Context, *identity.Peer) error { return ErrPolicyUnavailable })
-	if got, err := down.FitContext(ctx, client.CatalogUseCode); err != nil || got.Outcome != client.FitOutcomeUnavailable || len(got.Entries) != 0 {
+	if got, err := down.WithContext(ctx).Fit(client.CatalogUseCode); err != nil || got.Outcome != client.FitOutcomeUnavailable || len(got.Entries) != 0 {
 		t.Fatalf("undecided fit = %+v, %v", got, err)
 	}
 }
 
 func TestCatalogNotEnabledIsUnknownService(t *testing.T) {
 	reg := model.NewServiceRegistry(resolverFunc{func(context.Context, model.Ref) (download.Spec, error) { return fixtureSpec(), nil }})
-	_, c := liveHost(t, reg, false)
-	if _, err := c.FitContext(context.Background(), client.CatalogUseCode); err == nil {
+	_, transport := liveHostTransport(t, reg, false, nil)
+	if _, err := client.NewModelCatalogClient(transport).WithContext(context.Background()).Fit(client.CatalogUseCode); err == nil {
 		t.Fatal("a host without the catalogue answered Fit")
 	}
 }
