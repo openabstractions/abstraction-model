@@ -108,7 +108,9 @@ NOT write a key it did not read.
 MUST name it: `weights` for the servable artifact a family is built from, or
 a storage inventory source's own closed vocabulary for a part beside it —
 `projector` and `vae` are the seeded values, read from the same classifier
-that names an entry's `role` (`abstraction.storage/object@1`'s roles). A
+that names an entry's `role` (`abstraction.storage/object@1`'s roles).
+`text_encoder`, `audio_vae` and `upscaler` are also component roles: the
+parts a picture or video model set lists beside its `weights`. A
 descriptor with no `role` key states `weights`; the key exists so a reader
 does not have to reclassify the file itself. `base` carries a second meaning
 for a component: the family it belongs to, read from the component's own

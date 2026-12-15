@@ -460,7 +460,7 @@ pub struct Representation {
 /// weights, the main/draft KV term and the separate 1 GiB margin; a missing
 /// private catalogue fact contributes zero and preserves the prior estimate.
 /// context is the use's context length in tokens (MODEL-K12). machine is empty
-/// for this computer and names the paired runtime that serves the entry
+/// for this machine and names the paired runtime that serves the entry
 /// otherwise; it is empty for download. download_bytes is 0 when served.
 /// license is an SPDX license expression. source and digest (sha256:<hex>) name
 /// the one file to fetch (MODEL-K4); a source is never a path. representations,
@@ -509,7 +509,7 @@ pub struct FitResult {
 /// and title its display name. fit and availability follow MODEL-K2 with
 /// need_bytes the recipe's measured peak. complete is true when the storage
 /// inventory records every member file of the recipe in some store of this
-/// computer or its download archive; it names no file, store or path.
+/// machine or its download archive; it names no file, store or path.
 /// download_bytes is 0 when complete and the members' total size otherwise.
 /// estimate_seconds is present only when the asked width, height and frames
 /// equal a preset the recipe's owner measured on its reviewed engine, and is

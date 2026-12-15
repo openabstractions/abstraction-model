@@ -20,30 +20,38 @@ import (
 	modelidentity "github.com/openabstractions/abstraction-model/identity"
 )
 
-const rungOneBytes = 22853663008
-
-// rungOneKV is two resident conversation slots of the measured 22528
-// bytes/token main-plus-one-draft KV.
-const rungOneKV = 2 * 22528
+// Rung 1 is Qwen4 35B Q4_K_M: two resident conversation slots of 23936
+// bytes/token main-plus-MTP KV and indexer keys.
+const rungOneBytes = 36078191840
+const rungOneKV = 2 * 23936
+const rungOneStartupResidual = 4096 << 20
 
 // rungOneNeed is MODEL-K2's need for rung 1 at code's 32,768 tokens.
-const rungOneStartupResidual = 3072 << 20
 const rungOneNeed = rungOneBytes + rungOneKV*32768 + rungOneStartupResidual + 1<<30
 
+// Rung 2 is Qwen3.6 35B: the measured 22528 bytes/token main-plus-one-draft
+// KV.
+const qwen36Bytes = 22853663008
+const qwen36KV = 2 * 22528
+const qwen36StartupResidual = 3072 << 20
+
 // The two-slot sizing covers both slots' KV, the provider cache allowance and
-// the engine Job peak measured on the pinned b10825 two-slot profile
-// (Windows Vulkan, Radeon 8060S, 2026-11-05).
+// the engine Job peak measured for Qwen3.6 35B on the pinned b10825 two-slot
+// profile (Windows Vulkan, Radeon 8060S, 2026-11-05).
 func TestCatalogueTwoSlotSizingCoversMeasuredPeak(t *testing.T) {
 	const measuredEngineJobPeak = 28380758016
 	const twoSlotCacheAllowance = (1024 + 2*2*128) << 20
-	entry := FitCatalog(context.Background(), wire.CatalogUseCode, fitSources(0)).Entries[0]
+	entry := FitCatalog(context.Background(), wire.CatalogUseCode, fitSources(0)).Entries[1]
+	if entry.Family != "qwen3.6-35b-a3b" {
+		t.Fatalf("rung 2 is %q", entry.Family)
+	}
 	if entry.NeedBytes < measuredEngineJobPeak {
 		t.Fatalf("Need %d is below the measured two-slot peak %d", entry.NeedBytes, int64(measuredEngineJobPeak))
 	}
-	if kv := entry.NeedBytes - rungOneBytes - rungOneStartupResidual - 1<<30; kv != 2*22528*int64(entry.Context) {
+	if kv := entry.NeedBytes - qwen36Bytes - qwen36StartupResidual - 1<<30; kv != qwen36KV*int64(entry.Context) {
 		t.Fatalf("Need KV %d is not two slots at %d tokens", kv, entry.Context)
 	}
-	if rungOneStartupResidual < twoSlotCacheAllowance {
+	if qwen36StartupResidual < twoSlotCacheAllowance || rungOneStartupResidual < twoSlotCacheAllowance {
 		t.Fatal("startup residual is below the two-slot provider cache allowance")
 	}
 }
@@ -76,7 +84,7 @@ func TestCatalogueStartupResidualFallbackAndOverflow(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, valid := parsed.entries["qwen3.6-35b-a3b"].needFor(32768, 2)
-		want := int64(rungOneBytes + rungOneKV*32768 + 1<<30)
+		want := int64(qwen36Bytes + qwen36KV*32768 + 1<<30)
 		if value == "17" {
 			want += 17
 		}
@@ -127,12 +135,12 @@ func TestFitCodeOnThisComputer(t *testing.T) {
 		t.Fatalf("fit = %+v", got)
 	}
 	first := got.Entries[0]
-	if first.Title != "Qwen3.6 35B" || first.Fit != wire.FitFits || first.Availability != wire.AvailabilityDownload || first.Machine != "" ||
+	if first.Title != "Qwen4 35B" || first.Fit != wire.FitFits || first.Availability != wire.AvailabilityDownload || first.Machine != "" ||
 		first.DownloadBytes != rungOneBytes || first.NeedBytes != rungOneNeed || first.Context != 32768 || first.License != "Apache-2.0" ||
-		first.Source.Registry != "hf" || first.Source.File != "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf" || len(first.Digest) != 71 {
+		first.Source.Registry != "hf" || first.Source.File != "Qwen4-35B-A3B-Q4_K_M.gguf" || len(first.Digest) != 71 {
 		t.Fatalf("rung 1 = %+v", first)
 	}
-	if first.Family == "" || first.Family != modelidentity.Family("Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf") {
+	if first.Family == "" || first.Family != modelidentity.Family("Qwen4-35B-A3B-Q4_K_M.gguf") {
 		t.Fatalf("rung 1 family %q", first.Family)
 	}
 	t.Logf("rung 1 family %q", first.Family)
@@ -144,7 +152,7 @@ func TestFitCodeOnThisComputer(t *testing.T) {
 
 func TestFitServedHereAndOnPairedRuntime(t *testing.T) {
 	ctx := context.Background()
-	family := modelidentity.Family("Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf")
+	family := modelidentity.Family("Qwen4-35B-A3B-Q4_K_M.gguf")
 	// The remote case: a paired runtime already serves the use. Fit says so
 	// with nothing to download, whatever this machine's own pool.
 	paired := FitCatalog(ctx, wire.CatalogUseCode, fitSources(0, ServedFamily{Family: family, Machine: "desktop"}))
@@ -223,7 +231,7 @@ func catalogHostTransport(t *testing.T, sources CatalogSources, policy func(cont
 
 func TestCatalogServedBesideResolver(t *testing.T) {
 	ctx := context.Background()
-	family := modelidentity.Family("Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf")
+	family := modelidentity.Family("Qwen4-35B-A3B-Q4_K_M.gguf")
 	allow := func(context.Context, *identity.Peer) error { return nil }
 	c := catalogHost(t, fitSources(0, ServedFamily{Family: family, Machine: "desktop"}), allow)
 	got, err := c.FitContext(ctx, client.CatalogUseCode)

@@ -10,7 +10,7 @@ const qwen = "qwen3.6-35b-a3b"
 // qwenNeed is the Fit rule for Qwen3.6 35B with tokens of KV in total:
 // weights, the startup residual, the 1 GiB margin and 22528 bytes per token.
 func qwenNeed(tokens int64) int64 {
-	return rungOneBytes + rungOneStartupResidual + 1<<30 + 22528*tokens
+	return qwen36Bytes + qwen36StartupResidual + 1<<30 + 22528*tokens
 }
 
 func TestPlanContextAutomaticOnLargeMachine(t *testing.T) {

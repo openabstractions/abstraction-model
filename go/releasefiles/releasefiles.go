@@ -1,5 +1,5 @@
 // Package releasefiles names the model files the release Setup catalogue
-// offers: the recommended coding model and the files of the starter and
+// offers: the coding models and the files of the starter and
 // offered picture models, each by the SHA-256 and size its bytes must have.
 // The runtime lets operator programs read exactly these files through the
 // storage inventory, so Setup can find a copy already on this computer.
@@ -18,7 +18,11 @@ var files = []struct {
 	sha256 string
 	bytes  int64
 }{
-	// The recommended coding model's weights.
+	// The recommended coding model's weights, Qwen4 35B Q4_K_M, then the other
+	// coding models: Qwen4 35B Q6_K, Qwen4 35B Heretic and Qwen3.6 35B.
+	{"f471cd0986419792f35f7f8459f710490375c91eec7960a3a72bbde8fd50b88b", 36078191840},
+	{"b860432fed533a378616651e9b5da6d5c675c0de2ab0a6cfebdcf3999c42ce2b", 51308755424},
+	{"412000bbbca3f164ba0912a88ee0b6e24758221f40274ca7c73871738c2276d5", 36007915232},
 	{"55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1", 22853663008},
 	// The Qwen3-4B text encoder of the starter model and Z-Image-Turbo.
 	{"6c671498573ac2f7a5501502ccce8d2b08ea6ca2f661c458e708f36b36edfc5a", 8044982048},

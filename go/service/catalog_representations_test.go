@@ -21,7 +21,7 @@ func withRepresentations(t *testing.T, reps string) []byte {
 	if err := json.Unmarshal(document["entries"], &entries); err != nil {
 		t.Fatal(err)
 	}
-	entry := entries["qwen3.6-35b-a3b"]
+	entry := entries["qwen4-35b-a3b"]
 	reps = strings.ReplaceAll(reps, "$D", strings.Trim(string(entry["digest"]), `"`))
 	reps = strings.ReplaceAll(reps, "$S", string(entry["size_bytes"]))
 	entry["representations"] = json.RawMessage(reps)

@@ -1,13 +1,80 @@
 {
-  "version": "2026-11-08.2",
-  "note": "abstraction.model/catalog@1, compiled into the runtime (research/first-run/DECISION.md §3 and §4). Each use lists its entries strongest first. Rung 1 passed the 40 tok/s gate on 2026-10-06 (research/live-runs/2026-10-06-gpu-offload.md). The other proposed rungs carry no reviewed revision and digest yet and stay out until they do. Models whose licence needs an agreement are excluded (DR-16). Qwen3.6 35B was trained for 262144 tokens per conversation. Context is chosen per conversation (abstraction.model context plan): the trained maximum or the person's chosen size, never lowered by memory; memory decides only how many conversation slots hold that full context (ruling BB, 2026-12-03). kv_bytes_per_token is the memory cost of one token of one conversation: the measured 22528 bytes/token main-plus-one-draft KV of the pinned b10825 runs. conversation_slots is the most conversations kept resident at once. Fit sizes the use's context in every slot: two slots of 32768 tokens with MTP n3, cache RAM 1024 MiB and two checkpoints. The startup residual is 3072 MiB, from the pinned b10825 two-slot runs of 2026-11-05: recurrent, compute and output buffers 780 MiB plus the 1536-MiB provider cache allowance (1024 RAM + 2 slots x 2 checkpoints x 128 MiB) give 2316 MiB; the measured engine peak less weights, KV and the 1 GiB margin gives 2840 MiB; the larger is rounded up to whole GiB. Excludes weights, KV and the separate 1 GiB margin.",
-  "context": {"chat": 32768, "code": 32768},
-  "uses": {
-    "code": ["qwen3.6-35b-a3b"],
-    "chat": ["qwen3.6-35b-a3b"]
+  "version": "2026-12-12.1",
+  "note": "abstraction.model/catalog@1, compiled into the runtime (research/first-run/DECISION.md §3 and §4). Each use lists its entries strongest first. Rung 1 passed the 40 tok/s gate on 2026-10-06 (research/live-runs/2026-10-06-gpu-offload.md). The other proposed rungs carry no reviewed revision and digest yet and stay out until they do. Models whose licence needs an agreement are excluded (DR-16). Qwen4 35B (2026-12-04) is the default and Qwen3.6 35B the next rung. Qwen3.6 35B was trained for 262144 tokens per conversation. Qwen4 35B was trained for 1048576; the catalogue caps it at 262144, the same plan size as Qwen3.6, so the default fits a 64 GB machine. Qwen4's single-file GGUF carries the weights, the 20.5B per-layer n-gram table and the MTP layer. Its kv_bytes_per_token of 23936 is the Qwen3.6 figure plus the sparse-attention indexer keys (128 f32 per 4 tokens in the 10 attention layers and the MTP layer), and its startup residual of 4096 MiB is one GiB above Qwen3.6's; both are derived, unmeasured until a b13122 run. Entries outside uses (Qwen4 Q6_K and the Heretic abliterated build) are pinned for download and display only, since uses rank one entry per family. Context is chosen per conversation (abstraction.model context plan): the trained maximum or the person's chosen size, never lowered by memory; memory decides only how many conversation slots hold that full context (ruling BB, 2026-12-03). kv_bytes_per_token is the memory cost of one token of one conversation: the measured 22528 bytes/token main-plus-one-draft KV of the pinned b10825 runs. conversation_slots is the most conversations kept resident at once. Fit sizes the use's context in every slot: two slots of 32768 tokens with MTP n3, cache RAM 1024 MiB and two checkpoints. The startup residual is 3072 MiB, from the pinned b10825 two-slot runs of 2026-11-05: recurrent, compute and output buffers 780 MiB plus the 1536-MiB provider cache allowance (1024 RAM + 2 slots x 2 checkpoints x 128 MiB) give 2316 MiB; the measured engine peak less weights, KV and the 1 GiB margin gives 2840 MiB; the larger is rounded up to whole GiB. Excludes weights, KV and the separate 1 GiB margin.",
+  "context": {
+    "chat": 32768,
+    "code": 32768
   },
-  "recipes": {"video": ["ltx-2.5"]},
+  "uses": {
+    "code": [
+      "qwen4-35b-a3b",
+      "qwen3.6-35b-a3b"
+    ],
+    "chat": [
+      "qwen4-35b-a3b",
+      "qwen3.6-35b-a3b"
+    ]
+  },
+  "recipes": {
+    "video": [
+      "ltx-2.5"
+    ]
+  },
   "entries": {
+    "qwen4-35b-a3b": {
+      "title": "Qwen4 35B",
+      "source": {
+        "registry": "hf",
+        "repo": "lmstudio-community/Qwen4-35B-A3B-GGUF",
+        "revision": "bfb8d610311d828f233e15a756c7e99210ec1bf2",
+        "quant": "Q4_K_M",
+        "file": "Qwen4-35B-A3B-Q4_K_M.gguf"
+      },
+      "digest": "sha256:f471cd0986419792f35f7f8459f710490375c91eec7960a3a72bbde8fd50b88b",
+      "size_bytes": 36078191840,
+      "kv_bytes_per_token": 23936,
+      "trained_context": 262144,
+      "conversation_slots": 2,
+      "startup_residual_bytes": 4294967296,
+      "license": "Apache-2.0",
+      "gated": false
+    },
+    "qwen4-35b-a3b-q6": {
+      "title": "Qwen4 35B",
+      "source": {
+        "registry": "hf",
+        "repo": "lmstudio-community/Qwen4-35B-A3B-GGUF",
+        "revision": "bfb8d610311d828f233e15a756c7e99210ec1bf2",
+        "quant": "Q6_K",
+        "file": "Qwen4-35B-A3B-Q6_K.gguf"
+      },
+      "digest": "sha256:b860432fed533a378616651e9b5da6d5c675c0de2ab0a6cfebdcf3999c42ce2b",
+      "size_bytes": 51308755424,
+      "kv_bytes_per_token": 23936,
+      "trained_context": 262144,
+      "conversation_slots": 2,
+      "startup_residual_bytes": 4294967296,
+      "license": "Apache-2.0",
+      "gated": false
+    },
+    "qwen4-35b-a3b-heretic": {
+      "title": "Qwen4 35B Heretic",
+      "source": {
+        "registry": "hf",
+        "repo": "synthetic0x/Qwen4-35B-A3B-Heretic-GGUF",
+        "revision": "92d5a6c6dd014ae2b13dfb5a29a1e192dcf483f5",
+        "quant": "Q4_K_M",
+        "file": "Qwen4-35B-A3B-Heretic-Q4_K_M.gguf"
+      },
+      "digest": "sha256:412000bbbca3f164ba0912a88ee0b6e24758221f40274ca7c73871738c2276d5",
+      "size_bytes": 36007915232,
+      "kv_bytes_per_token": 21760,
+      "trained_context": 262144,
+      "conversation_slots": 2,
+      "startup_residual_bytes": 4294967296,
+      "license": "Apache-2.0",
+      "gated": false
+    },
     "qwen3.6-35b-a3b": {
       "title": "Qwen3.6 35B",
       "source": {
