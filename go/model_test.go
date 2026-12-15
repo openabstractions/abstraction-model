@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstraction-model/go/internal/personfolders"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -186,7 +187,7 @@ func TestHFRejectsSuspiciousNames(t *testing.T) {
 
 func fakeOllamaStore(t *testing.T, name, tag string, weights []byte) string {
 	t.Helper()
-	root := t.TempDir()
+	root := personfolders.TempDir(t)
 	sum := sha256.Sum256(weights)
 	hexsum := hex.EncodeToString(sum[:])
 	blobs := filepath.Join(root, "blobs")
@@ -237,7 +238,7 @@ func TestLocalFind(t *testing.T) {
 	sum := sha256.Sum256(weights)
 	hexsum := hex.EncodeToString(sum[:])
 
-	root := t.TempDir()
+	root := personfolders.TempDir(t)
 	ollamaBlobs := filepath.Join(root, "ollama", "blobs")
 	hfBlobs := filepath.Join(root, "hf", "blobs")
 	os.MkdirAll(ollamaBlobs, 0o755)
@@ -266,7 +267,7 @@ func TestAugmentPutsLocalCopiesFirst(t *testing.T) {
 	weights := []byte("shared bytes")
 	sum := sha256.Sum256(weights)
 	hexsum := hex.EncodeToString(sum[:])
-	blobs := filepath.Join(t.TempDir(), "blobs")
+	blobs := filepath.Join(personfolders.TempDir(t), "blobs")
 	os.MkdirAll(blobs, 0o755)
 	os.WriteFile(filepath.Join(blobs, "sha256-"+hexsum), weights, 0o644)
 
@@ -294,7 +295,7 @@ func TestAugmentDoesNotDuplicate(t *testing.T) {
 	weights := []byte("shared bytes")
 	sum := sha256.Sum256(weights)
 	hexsum := hex.EncodeToString(sum[:])
-	blobs := filepath.Join(t.TempDir(), "blobs")
+	blobs := filepath.Join(personfolders.TempDir(t), "blobs")
 	if err := os.MkdirAll(blobs, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +314,7 @@ func TestAugmentDoesNotDuplicate(t *testing.T) {
 		t.Fatalf("the same file was offered %d times: %+v", len(got.Sources), got.Sources)
 	}
 	t.Run("same_file_alias", func(t *testing.T) {
-		alias := filepath.Join(t.TempDir(), "resolver-blob")
+		alias := filepath.Join(personfolders.TempDir(t), "resolver-blob")
 		if err := os.Symlink(blob, alias); err != nil {
 			t.Skipf("this account cannot make a file link here: %v", err)
 		}
@@ -384,7 +385,7 @@ func TestEndToEndUsesLocalCopyInsteadOfNetwork(t *testing.T) {
 		Siblings: []hfFile{{Rfilename: "m.gguf", Size: int64(len(weights)), LFS: &hfLFS{SHA256: hexsum}}},
 	})
 
-	root := t.TempDir()
+	root := personfolders.TempDir(t)
 	blobs := filepath.Join(root, "blobs")
 	os.MkdirAll(blobs, 0o755)
 	os.WriteFile(filepath.Join(blobs, "sha256-"+hexsum), weights, 0o644)
@@ -433,7 +434,7 @@ func TestCorruptLocalCopyIsCaught(t *testing.T) {
 	sum := sha256.Sum256(weights)
 	hexsum := hex.EncodeToString(sum[:])
 
-	root := t.TempDir()
+	root := personfolders.TempDir(t)
 	blobs := filepath.Join(root, "blobs")
 	os.MkdirAll(blobs, 0o755)
 	// The filename claims one thing; the contents are another. Exactly what G3
@@ -507,7 +508,7 @@ func TestTokenNeverReachesTheRecord(t *testing.T) {
 	}
 
 	// And prove it end to end: submit, then read the bytes actually on disk.
-	root := t.TempDir()
+	root := personfolders.TempDir(t)
 	store, err := job.NewFileStore(root)
 	if err != nil {
 		t.Fatal(err)
