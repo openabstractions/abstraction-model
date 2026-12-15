@@ -73,7 +73,7 @@ rejects simultaneous File and Quant and revision path/query delimiters;
 Ollama rejects File and Quant because that resolver does not use them.
 Custom registry providers receive every field without a string round trip.
 
-`modelget` and the local-store adapters `local.go` uses run the deprecated
+The local-store adapters `local.go` uses run the deprecated
 in-process resolver (`model.NewRegistry`, `model.Default`) directly, without
 a runtime; see [README.md](README.md#start).
 `model.NewServiceRegistry(providers...)`, which backs `ModelResolver`,

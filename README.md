@@ -49,19 +49,7 @@ native mappings. Whether to adopt this at all, and what it costs:
 [Adopting](CONTRIBUTING.md#adopting).
 
 Without the runtime, `ResolveModelResolver` fails with a typed resolution
-error; nothing falls back to a local scan. `modelget`, below, needs no
-runtime: it runs its own deprecated in-process resolver (`model.NewRegistry`,
-`model.Default`).
-
-```
-$ modelget where ollama://qwen2.5:0.5b
-digest  sha256:c5396e06af294bd101b30dce59131a76d2b773e76950acc870eda801d3ab0515
-size    379.4 MiB
-local   %USERPROFILE%\.ollama\models\blobs\sha256-c5396e06...  (ollama)
-
-these exact bytes are already on this machine 1 time(s).
-fetching this would cost nothing but a copy.
-```
+error; nothing falls back to a local scan.
 
 ### Which catalogue model fits this computer
 
@@ -115,14 +103,6 @@ application asks OA's setup step for them through
 step's own question ([CONTRACT.md](CONTRACT.md#the-catalogue)).
 
 ## Is that the same model as this one?
-
-```
-$ modelget identify Qwen3.6-35B-A3B-MTP-GGUF qwen/qwen3.6-35b-a3b
-qwen3.6-35b-a3b   Qwen3.6-35B-A3B-MTP-GGUF
-qwen3.6-35b-a3b   qwen/qwen3.6-35b-a3b
-
-same model. one of these can answer for both.
-```
 
 `identity` answers that question. It lives in its own module,
 `github.com/openabstractions/abstraction-model/identity`, with no imports
@@ -188,25 +168,8 @@ digest, a local hit becomes a `file:` source at priority 0, and
 cannot be matched. The layer below verifies whatever it copies, because a
 store's filename can claim a hash its bytes no longer have.
 
-## Use it
-
-```bash
-modelget get hf://bartowski/Qwen2.5-0.5B-Instruct-GGUF#IQ2_M -o D:/models/
-modelget list                     # what is in flight, and what finished
-modelget resume                   # pick up everything interrupted
-modelget where <ref>              # digest, size, and where it can be had
-```
-
-A download killed with `SIGKILL` partway through resumes, in a separate
-invocation, from the byte the dead process had proven, and delivers a file
-whose sha256 matches what HuggingFace published
-([transcript](https://github.com/openabstractions/abstractions/blob/main/docs/results/RESUME1.txt)).
-Checkpoints happen on bytes or elapsed time.
-
 ## Limits
 
-- **Immediately after a crash, `resume` waits** until the dead owner's lease
-  lapses, and says so with a countdown.
 - **Multi-file artifacts are not supported.** Sharded safetensors, diffusers
   directories and ONNX-with-external-data are one artifact in several
   files, and a Spec describes one file with one digest.
