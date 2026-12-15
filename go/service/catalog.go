@@ -68,6 +68,9 @@ type catalogEntry struct {
 	// (MODEL-K13); none says the file is plain.
 	Representations []wire.Representation
 	family          string
+	// base is the family this variant was fine-tuned from, named by the
+	// entry's optional base member; empty when the entry names none.
+	base string
 }
 
 func (e catalogEntry) need(window int64) (int64, bool) {
@@ -136,6 +139,59 @@ func FamilyTitleLookup() func(string) string {
 	return c.familyTitleLookup()
 }
 
+// FamilyBase returns the base family the catalogue entry for family names, or
+// empty when it names none. The catalogue's base member need not name a
+// family with an engine profile; the reader decides how to fall back.
+func FamilyBase(family string) string {
+	c, err := parseCatalog(catalogDocument)
+	if err != nil {
+		return ""
+	}
+	ids := make([]string, 0, len(c.entries))
+	for id := range c.entries {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		if e := c.entries[id]; !e.Gated && e.family == family {
+			return e.base
+		}
+	}
+	return ""
+}
+
+// CatalogEntry returns the catalogue entry for a file outside the ranked uses,
+// by its digest and size, with the smallest use context. It lets a local
+// adapter use the entry's own numbers for a variant the uses do not rank.
+func CatalogEntry(digest string, size int64) (wire.FitEntry, bool) {
+	c, err := parseCatalog(catalogDocument)
+	if err != nil {
+		return wire.FitEntry{}, false
+	}
+	window := int64(0)
+	for _, context := range c.Context {
+		if context > 0 && (window == 0 || context < window) {
+			window = context
+		}
+	}
+	ids := make([]string, 0, len(c.entries))
+	for id := range c.entries {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		e := c.entries[id]
+		if e.Gated || e.Digest != digest || e.SizeBytes != size {
+			continue
+		}
+		need, _ := e.needFor(window, e.slots())
+		return wire.FitEntry{Title: e.Title, Family: e.family, Fit: wire.FitNo, Availability: wire.AvailabilityDownload,
+			DownloadBytes: e.SizeBytes, NeedBytes: need, Context: window, License: e.License, Source: e.Source,
+			Digest: e.Digest, Representations: slices.Clone(e.Representations)}, true
+	}
+	return wire.FitEntry{}, false
+}
+
 func (c catalog) familyTitleLookup() func(string) string {
 	titles := make(map[string]string)
 	for _, entry := range c.entries {
@@ -160,6 +216,7 @@ func parseCatalog(raw []byte) (catalog, error) {
 	for id, body := range c.Entries {
 		var e struct {
 			Title                string            `json:"title"`
+			Base                 string            `json:"base"`
 			Source               catalogRef        `json:"source"`
 			Digest               string            `json:"digest"`
 			SizeBytes            int64             `json:"size_bytes"`
@@ -176,7 +233,8 @@ func parseCatalog(raw []byte) (catalog, error) {
 		}
 		if e.Title == "" || e.Source.Registry == "" || e.Source.Repo == "" || e.Source.Revision == "" || e.Source.File == "" ||
 			!digest.Valid(e.Digest) || e.SizeBytes <= 0 || e.KVBytesPerToken <= 0 || e.StartupResidualBytes < 0 ||
-			e.TrainedContext < 0 || e.ConversationSlots < 0 || e.ConversationSlots > maxConversationSlots {
+			e.TrainedContext < 0 || e.ConversationSlots < 0 || e.ConversationSlots > maxConversationSlots ||
+			len(e.Base) > 128 || strings.ContainsAny(e.Base, "\x00\r\n\t ") {
 			return catalog{}, fmt.Errorf("catalog entry %s is incomplete", id)
 		}
 		var reps []wire.Representation
@@ -193,7 +251,7 @@ func parseCatalog(raw []byte) (catalog, error) {
 		c.entries[id] = catalogEntry{Title: e.Title, Source: wire.Ref{Registry: e.Source.Registry, Repo: e.Source.Repo, Revision: e.Source.Revision, Quant: e.Source.Quant, File: e.Source.File},
 			Digest: e.Digest, SizeBytes: e.SizeBytes, KVBytesPerToken: e.KVBytesPerToken, StartupResidualBytes: e.StartupResidualBytes,
 			TrainedContext: e.TrainedContext, ConversationSlots: e.ConversationSlots, License: e.License, Gated: e.Gated,
-			Representations: reps, family: modelidentity.Family(e.Source.File)}
+			Representations: reps, family: modelidentity.Family(e.Source.File), base: e.Base}
 	}
 	for use, ids := range c.Uses {
 		if _, ok := wire.ParseCatalogUse(use); !ok {

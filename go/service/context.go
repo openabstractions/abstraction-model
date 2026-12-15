@@ -132,7 +132,28 @@ func (c catalog) contextEntry(family string) (catalogEntry, int64, bool) {
 			}
 		}
 	}
-	return found, base, base > 0
+	if base > 0 {
+		return found, base, true
+	}
+	for _, window := range c.Context {
+		if window > 0 && (base == 0 || window < base) {
+			base = window
+		}
+	}
+	if base == 0 {
+		return catalogEntry{}, 0, false
+	}
+	ids := make([]string, 0, len(c.entries))
+	for id := range c.entries {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		if e := c.entries[id]; !e.Gated && e.family == family {
+			return e, base, true
+		}
+	}
+	return catalogEntry{}, 0, false
 }
 
 // contextSizes are base doubled up to trained, then trained itself: the

@@ -59,6 +59,7 @@
     },
     "qwen4-35b-a3b-heretic": {
       "title": "Qwen4 35B Heretic",
+      "base": "qwen4-35b-a3b",
       "source": {
         "registry": "hf",
         "repo": "synthetic0x/Qwen4-35B-A3B-Heretic-GGUF",
