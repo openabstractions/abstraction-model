@@ -1067,13 +1067,15 @@ class Refusal(ValueError):
 
 
 class _Reader:
-    __slots__ = ("buf", "pos", "depth", "limit")
+    __slots__ = ("buf", "pos", "depth", "proven", "proven_end", "limit")
 
     def __init__(self, buf):
         self.buf = buf
         self.pos = 0
         self.depth = 0
         self.limit = _DEPTH_LIMIT
+        self.proven = 0
+        self.proven_end = 0
 
     def refuse(self, word):
         return Refusal(word, self.pos)
@@ -3396,7 +3398,6 @@ def _encode_ref_at(v, depth):
     _check_ref(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_ref(out, v, depth)
-    _decode_ref_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -3431,7 +3432,6 @@ def _encode_lookup_result_at(v, depth):
     _check_lookup_result(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_lookup_result(out, v, depth)
-    _decode_lookup_result_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -3466,7 +3466,6 @@ def _encode_manifest_result_at(v, depth):
     _check_manifest_result(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_manifest_result(out, v, depth)
-    _decode_manifest_result_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -3501,7 +3500,6 @@ def _encode_representation_at(v, depth):
     _check_representation(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_representation(out, v, depth)
-    _decode_representation_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -3536,7 +3534,6 @@ def _encode_fit_entry_at(v, depth):
     _check_fit_entry(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_fit_entry(out, v, depth)
-    _decode_fit_entry_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -3571,7 +3568,6 @@ def _encode_fit_result_at(v, depth):
     _check_fit_result(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_fit_result(out, v, depth)
-    _decode_fit_result_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -3606,7 +3602,6 @@ def _encode_recipe_fit_at(v, depth):
     _check_recipe_fit(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_recipe_fit(out, v, depth)
-    _decode_recipe_fit_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 
@@ -3641,7 +3636,6 @@ def _encode_recipe_fit_result_at(v, depth):
     _check_recipe_fit_result(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_recipe_fit_result(out, v, depth)
-    _decode_recipe_fit_result_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 

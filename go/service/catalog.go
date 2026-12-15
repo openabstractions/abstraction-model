@@ -517,8 +517,8 @@ func (h *Host) exchange(ctx context.Context, call *listen.FramedCall) ([]byte, e
 	enabled := h.catalog != nil
 	h.lifecycle.Unlock()
 	if !enabled {
-		return resolver.ExchangeFrame(call.Frame)
+		return resolver.ExchangeFrameContext(listen.CallContext(call), call.Frame)
 	}
 	catalog := &wire.ModelCatalogDispatcher{Handler: &catalogReceiver{host: h, call: call, ctx: ctx}}
-	return wire.ServeEndpoint(call.Frame, "", "", resolver, catalog)
+	return wire.ServeEndpointContext(listen.CallContext(call), call.Frame, "", "", resolver, catalog)
 }
