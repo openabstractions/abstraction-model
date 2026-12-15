@@ -43,7 +43,7 @@ public:
     }
     api::LookupResult resolve(const api::Ref& ref) override {
         auto transport = deadline_ ? ipc::FrameTransport(endpoint_, *deadline_, ipc::kDefaultMaxFrame)
-                                   : ipc::FrameTransport(endpoint_, ipc::kDefaultCallBudgetMs, ipc::kDefaultMaxFrame);
+                                   : ipc::FrameTransport(endpoint_, ipc::kNoCallLimit, ipc::kDefaultMaxFrame);
         transport = transport.with_cancellation(cancellation_).with_server_expectation(server_);
         api::ModelResolverClient<ipc::FrameTransport> client(transport);
         auto result = client.resolve(ref);

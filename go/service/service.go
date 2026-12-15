@@ -10,7 +10,6 @@ import (
 	wire "github.com/openabstractions/abstraction-model/go/abstraction/model/api"
 	"os/user"
 	"sync"
-	"time"
 )
 
 const MaxFrameBytes = 1 << 20
@@ -140,7 +139,7 @@ func (h *Host) Serve(ctx context.Context) error {
 			defer h.workers.Done()
 			defer release()
 			defer conn.Close()
-			callCtx, cancel := context.WithTimeout(h.ctx, 5*time.Second)
+			callCtx, cancel := context.WithCancel(h.ctx)
 			defer cancel()
 			call, e := listen.ReceiveFramed(callCtx, conn, listen.Program, MaxFrameBytes)
 			if call != nil {
@@ -148,7 +147,7 @@ func (h *Host) Serve(ctx context.Context) error {
 			}
 			if e == nil {
 				var reply []byte
-				reply, e = h.exchange(callCtx, call)
+				reply, e = h.exchange(call.WaitContext(), call)
 				if e == nil {
 					e = call.Reply(reply)
 				}
